@@ -13,7 +13,7 @@ namespace TriadBuddyPlugin
     {
         public string Name => "Triad Buddy";
 
-        private readonly WindowSystem windowSystem = new("TriadBuddy");
+        private readonly WindowSystem windowSystem = new("TriadBuddyPVP");
 
         private readonly PluginWindowStatus statusWindow;
         private readonly CommandInfo statusCommand;
@@ -112,7 +112,7 @@ namespace TriadBuddyPlugin
 
             // prep plugin hooks
             statusCommand = new(OnCommand) { HelpMessage = string.Format(Localization.Localize("Cmd_Status", "Show state of {0} plugin"), Name) };
-            Service.commandManager.AddHandler("/triadbuddy", statusCommand);
+            Service.commandManager.AddHandler("/triadbuddypvp", statusCommand);
 
             pluginInterface.LanguageChanged += OnLanguageChanged;
             pluginInterface.UiBuilder.Draw += OnDraw;
@@ -139,7 +139,7 @@ namespace TriadBuddyPlugin
 
         public void Dispose()
         {
-            Service.commandManager.RemoveHandler("/triadbuddy");
+            Service.commandManager.RemoveHandler("/triadbuddypvp");
             Service.framework.Update -= Framework_Update;
             windowSystem.RemoveAllWindows();
         }

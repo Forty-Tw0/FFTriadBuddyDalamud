@@ -1,0 +1,65 @@
+name: Release
+
+# Push a version tag to build the plugin and publish latest.zip as a GitHub release:
+#   git tag v1.15.0.1 && git push origin v1.15.0.1
+# Tag must match <Version> in TriadBuddy.csproj and AssemblyVersion in repo.json.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check versions
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $tagVersion = $env:TAG_NAME.TrimStart('v')
+          $projVersion = ([xml](Get-Content TriadBuddy.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $repoVersion = (Get-Content repo.json -Raw | ConvertFrom-Json)[0].AssemblyVersion
+          Write-Host "tag: $tagVersion, csproj: $projVersion, repo.json: $repoVersion"
+          if ($tagVersion -ne $projVersion -or $tagVersion -ne $repoVersion) {
+            Write-Error "Version mismatch: update <Version> in TriadBuddy.csproj and AssemblyVersion in repo.json to match the tag"
+            exit 1
+          }
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download Dalamud dev libraries
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
+          Expand-Archive -Path dalamud.zip -DestinationPath "$env:AppData\XIVLauncher\addon\Hooks\dev" -Force
+
+      - name: Build
+        run: dotnet build -c Release
+
+      - name: Find plugin zip
+        id: zip
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path bin -Recurse -Filter latest.zip | Select-Object -First 1
+          if (-not $zip) { Write-Error "latest.zip not found in build output"; exit 1 }
+          Write-Host "found: $($zip.FullName)"
+          "path=$($zip.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.zip.outputs.path }}
