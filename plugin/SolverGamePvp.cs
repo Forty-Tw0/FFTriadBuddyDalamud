@@ -15,6 +15,9 @@ namespace TriadBuddyPlugin
     ///
     /// Swap rule: card that disappeared from blue hand is in red hand now. It's identified at the start of match
     /// by comparing blue hand with player's decks (profile or learned from previous matches) and added to red deck as known card.
+    ///
+    /// Draft rule in open tournaments: both decks are drafted from the same star pattern (e.g. 1+2+3+4+5 stars).
+    /// Every card red plays or shows removes its star slot, hidden red cards are modeled only by cards of remaining rarities.
     /// </summary>
     public class SolverGamePvp
     {
@@ -40,6 +43,15 @@ namespace TriadBuddyPlugin
         private readonly Dictionary<TriadCard, TriadDeck> cachedThreatDecksWithKnown = new();
 
         public Func<List<TriadCard[]>>? getProfileDecks;
+        public Func<bool>? isOpenTournament;
+        public Func<List<ETriadCardRarity>?>? getDraftScreenPattern;
+
+        // draft: star pattern of both decks, cards placed by red in current match
+        private List<ETriadCardRarity>? draftPattern;
+        private readonly List<TriadCard> redPlayedCards = new();
+        private readonly TriadCard?[] lastBoard = new TriadCard?[9];
+        private bool isRedPlayedValid = true;
+        private readonly Dictionary<string, TriadDeck> cachedDraftDecks = new();
 
         /// <summary>
         /// Game UI was closed (or failed to read): look for start of a new match in next updates.
@@ -51,6 +63,47 @@ namespace TriadBuddyPlugin
             lastNumOnBoard = 0;
             hasPlayerSide = false;
             isPlayerRed = false;
+            ResetRedPlayed();
+        }
+
+        private void ResetRedPlayed()
+        {
+            redPlayedCards.Clear();
+            Array.Clear(lastBoard);
+            isRedPlayedValid = true;
+        }
+
+        /// <summary>
+        /// Remember cards placed by red: new card on board owned by red (owner can change only for cards already on board).
+        /// More than one new card in single update = missed updates (plugin loaded mid match?), can't tell who placed what.
+        /// </summary>
+        private void UpdateRedPlayed(ScannerTriad.GameState screenOb)
+        {
+            int numNew = 0;
+            TriadCard? newRedCard = null;
+            for (int idx = 0; idx < lastBoard.Length; idx++)
+            {
+                var cardOb = screenOb.board[idx];
+                if (cardOb != null && lastBoard[idx] == null)
+                {
+                    numNew++;
+                    if (screenOb.boardOwner[idx] == ETriadCardOwner.Red)
+                    {
+                        newRedCard = cardOb;
+                    }
+                }
+
+                lastBoard[idx] = cardOb;
+            }
+
+            if (numNew > 1)
+            {
+                isRedPlayedValid = false;
+            }
+            else if (newRedCard != null)
+            {
+                redPlayedCards.Add(newRedCard);
+            }
         }
 
         /// <summary>
@@ -183,8 +236,16 @@ namespace TriadBuddyPlugin
                 !screenOb.blueDeck.Contains(swappedLostCard) &&
                 !screenOb.board.Contains(swappedLostCard);
 
-            var redDeckOb = GetThreatDeck(isLostCardHidden ? swappedLostCard : null);
-            deckRed = new TriadDeckInstanceScreen { deck = redDeckOb };
+            var redDeckOb = GetDraftThreatDeck(screenOb, hiddenCardId, out var draftSlots);
+            if (redDeckOb != null && draftSlots != null)
+            {
+                deckRed = CreateDraftDeckInstance(redDeckOb, draftSlots);
+            }
+            else
+            {
+                redDeckOb = GetThreatDeck(isLostCardHidden ? swappedLostCard : null);
+                deckRed = new TriadDeckInstanceScreen { deck = redDeckOb };
+            }
             deckRed.UpdateAvailableCards(screenOb.redDeck!);
 
             int numKnown = redDeckOb.knownCards.Count;
@@ -251,8 +312,16 @@ namespace TriadBuddyPlugin
                 hasCheckedMatchStart = false;
                 swappedLostCard = null;
                 swappedBlueSlotIdx = -1;
+                ResetRedPlayed();
+            }
+            else if (numOnBoard <= 1 && lastNumOnBoard > 1)
+            {
+                // sudden death restart: hands are a mix of both decks, star slots can't be tracked anymore
+                draftPattern = null;
+                ResetRedPlayed();
             }
             lastNumOnBoard = numOnBoard;
+            UpdateRedPlayed(screenOb);
 
             if (hasCheckedMatchStart)
             {
@@ -281,6 +350,16 @@ namespace TriadBuddyPlugin
             var handCards = screenOb.blueDeck.Select(x => x!).ToArray();
             bool hasSwapRule = screenOb.mods.Exists(x => x is TriadGameModifierSwap);
             bool hasOwnDeck = !screenOb.mods.Exists(x => x is TriadGameModifierDraft || x is TriadGameModifierRandom);
+
+            draftPattern = null;
+            bool hasDraftRule = screenOb.mods.Exists(x => x is TriadGameModifierDraft);
+            if (hasDraftRule && (isOpenTournament?.Invoke() ?? false))
+            {
+                // hand = drafted deck, unless swap took one card (then use pattern from draft screen)
+                draftPattern = hasSwapRule ? getDraftScreenPattern?.Invoke() : handCards.Select(x => x.Rarity).ToList();
+                Logger.WriteLine("PvP match start: open tournament draft, star pattern:{0}",
+                    draftPattern != null ? string.Join("+", draftPattern.Select(x => (int)x + 1)) : "??");
+            }
 
             if (!hasOwnDeck)
             {
@@ -441,6 +520,104 @@ namespace TriadBuddyPlugin
         #endregion
 
         #region opponent model
+
+        /// <summary>
+        /// Draft in open tournament: hidden red cards can only use star slots not taken by red cards played or visible on hand
+        /// </summary>
+        private TriadDeck? GetDraftThreatDeck(ScannerTriad.GameState screenOb, int hiddenCardId, out List<ETriadCardRarity>? remainingSlots)
+        {
+            remainingSlots = null;
+            if (draftPattern == null || draftPattern.Count != HandSize)
+            {
+                return null;
+            }
+
+            var remaining = new List<ETriadCardRarity>(draftPattern);
+            var usedCards = screenOb.redDeck.Where(x => x != null && x.Id != hiddenCardId).Select(x => x!);
+            if (isRedPlayedValid)
+            {
+                usedCards = usedCards.Concat(redPlayedCards);
+            }
+
+            foreach (var cardOb in usedCards)
+            {
+                if (!remaining.Remove(cardOb.Rarity))
+                {
+                    // doesn't match pattern (swapped card?), don't trust it
+                    Logger.WriteLine("PvP draft: card {0} doesn't fit star pattern, using generic opponent", cardOb.Name.GetCodeName());
+                    draftPattern = null;
+                    return null;
+                }
+            }
+
+            if (remaining.Count == 0)
+            {
+                return null;
+            }
+
+            remaining.Sort();
+            remainingSlots = remaining;
+            var key = string.Join(",", remaining);
+            if (!cachedDraftDecks.TryGetValue(key, out var deckOb))
+            {
+                deckOb = BuildDraftThreatDeck(TriadCardDB.Get().cards, remaining);
+                cachedDraftDecks[key] = deckOb;
+            }
+
+            return deckOb;
+        }
+
+        /// <summary>
+        /// Red deck instance limiting pool cards to star slots left (pool card bits start after hand, no known cards in draft deck)
+        /// </summary>
+        private static TriadDeckInstanceDraft CreateDraftDeckInstance(TriadDeck deckOb, List<ETriadCardRarity> remainingSlots)
+        {
+            int numRarities = (int)ETriadCardRarity.Legendary + 1;
+            var rarityPoolMasks = new int[numRarities];
+            var raritySlots = new int[numRarities];
+
+            int firstPoolIdx = HandSize + deckOb.knownCards.Count;
+            for (int idx = 0; idx < deckOb.unknownCardPool.Count; idx++)
+            {
+                rarityPoolMasks[(int)deckOb.unknownCardPool[idx].Rarity] |= 1 << (firstPoolIdx + idx);
+            }
+
+            foreach (var rarity in remainingSlots)
+            {
+                raritySlots[(int)rarity]++;
+            }
+
+            return new TriadDeckInstanceDraft(rarityPoolMasks, raritySlots) { deck = deckOb };
+        }
+
+        /// <summary>
+        /// Pool split between remaining rarities (proportional to number of slots), strongest cards + best for each side
+        /// </summary>
+        public static TriadDeck BuildDraftThreatDeck(IEnumerable<TriadCard?> allCards, List<ETriadCardRarity> rarities)
+        {
+            var candidates = allCards.Where(x => x != null && x.IsValid() && x.Id > 0).Select(x => x!).ToList();
+            var pool = new List<TriadCard>();
+
+            var distinct = rarities.Distinct().ToList();
+            for (int idx = 0; idx < distinct.Count; idx++)
+            {
+                int numSlots = rarities.Count(x => x == distinct[idx]);
+                int budget = Math.Max(1, (MaxPoolSize * numSlots) / rarities.Count);
+                budget = Math.Min(budget, MaxPoolSize - pool.Count - (distinct.Count - idx - 1));
+
+                var rarityCards = candidates.Where(x => x.Rarity == distinct[idx]).ToList();
+                int maxSize = pool.Count + budget;
+
+                AddStrongest(pool, rarityCards, 1, maxSize);
+                for (int sideIdx = 0; sideIdx < 4; sideIdx++)
+                {
+                    AddBestForSide(pool, rarityCards, sideIdx, maxSize);
+                }
+                AddStrongest(pool, rarityCards, maxSize - pool.Count, maxSize);
+            }
+
+            return new TriadDeck(new List<TriadCard>(), pool);
+        }
 
         public TriadDeck GetThreatDeck(TriadCard? knownCard)
         {

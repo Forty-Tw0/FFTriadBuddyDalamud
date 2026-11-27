@@ -2,6 +2,7 @@ using FFTriadBuddy;
 using MgAl2O4.Utils;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,17 +10,26 @@ namespace TriadBuddyPlugin
 {
     /// <summary>
     /// Draft pick suggestions: tests every combination of offered options (3 x 3 x 3 = 27 decks)
-    /// against the same pool of strong cards used for PvP hints, with random play simulations (like deck optimizer).
-    /// Tournament rules are not known on draft screen, decks are compared without extra rules.
+    /// with random play simulations (like deck optimizer).
+    ///
+    /// Every option in a set has the same star pattern, so all drafted decks share one rarity composition
+    /// (e.g. 1+2+3+4+5 stars). Opponent is modeled by decks with the same composition, cards picked randomly
+    /// from the strongest cards of each rarity. Same opponent decks are used for every combination to keep
+    /// comparison fair. Tournament rules are not known on draft screen, decks are compared without extra rules.
     /// </summary>
     public class SolverDraftPicks
     {
         private const int NumGamesPerDeck = 1000;
+        private const int NumOpponentDecks = 100;
+        private const int NumCandidatesPerRarity = 10;
 
         // [set][option] => best win chance of any deck using this option, negative = not solved yet
         public float[][] optionScores = CreateScores();
         public int[] bestOptions = { -1, -1, -1 };
         public bool IsRunning { get; private set; }
+
+        // star pattern of last seen draft screen, used by PvP match hints
+        public List<ETriadCardRarity>? lastStarPattern;
 
         private int passId;
 
@@ -41,7 +51,7 @@ namespace TriadBuddyPlugin
             bestOptions = new[] { -1, -1, -1 };
             IsRunning = false;
 
-            if (state == null || !Service.pluginConfig.ShowDraftPickHints)
+            if (state == null)
             {
                 return;
             }
@@ -70,6 +80,13 @@ namespace TriadBuddyPlugin
                 }
             }
 
+            // star pattern is needed by PvP match hints even when draft hints are disabled
+            lastStarPattern = options.SelectMany(x => x[0]).Select(x => x.Rarity).ToList();
+            if (!Service.pluginConfig.ShowDraftPickHints)
+            {
+                return;
+            }
+
             IsRunning = true;
             Task.Run(() => SolveAll(myPassId, options));
         }
@@ -78,7 +95,7 @@ namespace TriadBuddyPlugin
         {
             try
             {
-                var threatDeck = SolverGamePvp.BuildThreatDeck(TriadCardDB.Get().cards, null);
+                var opponentDecks = BuildOpponentDecks(options);
                 var deckScores = new float[27];
 
                 Parallel.For(0, 27, (comboIdx, loopState) =>
@@ -94,7 +111,7 @@ namespace TriadBuddyPlugin
                     cards.AddRange(options[1][(comboIdx / 3) % 3]);
                     cards.AddRange(options[2][comboIdx / 9]);
 
-                    deckScores[comboIdx] = GetWinChance(new TriadDeck(cards), threatDeck, comboIdx);
+                    deckScores[comboIdx] = GetWinChance(new TriadDeck(cards), opponentDecks);
                 });
 
                 if (myPassId != passId)
@@ -135,21 +152,91 @@ namespace TriadBuddyPlugin
             }
         }
 
-        private static float GetWinChance(TriadDeck deck, TriadDeck threatDeck, int seed)
+        private static List<TriadDeck> BuildOpponentDecks(TriadCard[][][] options)
+        {
+            // all combinations share star pattern: use cards of first option in each set
+            var rarities = new List<ETriadCardRarity>();
+            for (int setIdx = 0; setIdx < options.Length; setIdx++)
+            {
+                foreach (var card in options[setIdx][0])
+                {
+                    rarities.Add(card.Rarity);
+                }
+            }
+
+            for (int setIdx = 0; setIdx < options.Length; setIdx++)
+            {
+                for (int optIdx = 1; optIdx < options[setIdx].Length; optIdx++)
+                {
+                    var optRarities = options[setIdx][optIdx].Select(x => x.Rarity).OrderBy(x => x);
+                    if (!optRarities.SequenceEqual(options[setIdx][0].Select(x => x.Rarity).OrderBy(x => x)))
+                    {
+                        Logger.WriteLine("Draft: set {0} options have different star patterns, using generic opponent", setIdx + 1);
+                        return new List<TriadDeck>() { SolverGamePvp.BuildThreatDeck(TriadCardDB.Get().cards, null) };
+                    }
+                }
+            }
+
+            var candidates = new Dictionary<ETriadCardRarity, List<TriadCard>>();
+            foreach (var rarity in rarities.Distinct())
+            {
+                candidates[rarity] = TriadCardDB.Get().cards
+                    .Where(x => x != null && x.IsValid() && x.Id > 0 && x.Rarity == rarity)
+                    .Select(x => x!)
+                    .OrderByDescending(x => x.Sides[0] + x.Sides[1] + x.Sides[2] + x.Sides[3])
+                    .ThenBy(x => x.Id)
+                    .Take(NumCandidatesPerRarity)
+                    .ToList();
+            }
+
+            // fixed seed: same opponents for every evaluated combination
+            var rand = new Random(0);
+            var decks = new List<TriadDeck>();
+            for (int deckIdx = 0; deckIdx < NumOpponentDecks; deckIdx++)
+            {
+                var cards = new List<TriadCard>();
+                foreach (var rarity in rarities)
+                {
+                    var list = candidates[rarity].Where(x => !cards.Contains(x)).ToList();
+                    if (list.Count == 0)
+                    {
+                        break;
+                    }
+
+                    cards.Add(list[rand.Next(list.Count)]);
+                }
+
+                if (cards.Count == 5)
+                {
+                    decks.Add(new TriadDeck(cards));
+                }
+            }
+
+            if (decks.Count == 0)
+            {
+                decks.Add(SolverGamePvp.BuildThreatDeck(TriadCardDB.Get().cards, null));
+            }
+
+            Logger.WriteLine("Draft: opponent star pattern {0}, {1} decks", string.Join("+", rarities.Select(x => (int)x + 1)), decks.Count);
+            return decks;
+        }
+
+        private static float GetWinChance(TriadDeck deck, List<TriadDeck> opponentDecks)
         {
             var solver = new TriadGameSolver();
             solver.InitializeSimulation(Array.Empty<TriadGameModifier>());
-            var agent = new TriadGameAgentRandom(solver, seed);
+            var agent = new TriadGameAgentRandom(solver, 0);
 
             // same scoring as deck optimizer: win = 2, draw = 1, half of games started by each side
             int score = 0;
             for (int idx = 0; idx < NumGamesPerDeck / 2; idx++)
             {
-                var gameR = solver.StartSimulation(deck, threatDeck, ETriadGameState.InProgressRed);
+                var opponentDeck = opponentDecks[idx % opponentDecks.Count];
+                var gameR = solver.StartSimulation(deck, opponentDeck, ETriadGameState.InProgressRed);
                 solver.RunSimulation(gameR, agent, agent);
                 score += (gameR.state == ETriadGameState.BlueWins) ? 2 : (gameR.state == ETriadGameState.BlueDraw) ? 1 : 0;
 
-                var gameB = solver.StartSimulation(deck, threatDeck, ETriadGameState.InProgressBlue);
+                var gameB = solver.StartSimulation(deck, opponentDeck, ETriadGameState.InProgressBlue);
                 solver.RunSimulation(gameB, agent, agent);
                 score += (gameB.state == ETriadGameState.BlueWins) ? 2 : (gameB.state == ETriadGameState.BlueDraw) ? 1 : 0;
             }

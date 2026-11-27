@@ -45,6 +45,8 @@ namespace TriadBuddyPlugin
         public SolverGame()
         {
             pvpSolver.getProfileDecks = GetProfileDecks;
+            pvpSolver.isOpenTournament = GameContentUtils.IsOpenTournament;
+            pvpSolver.getDraftScreenPattern = () => SolverUtils.solverDraftPicks?.lastStarPattern;
         }
 
         private static List<TriadCard[]> GetProfileDecks()
