@@ -12,6 +12,7 @@ namespace TriadBuddyPlugin
         public bool ShowSolverHintsInGame { get; set; } = true;
         public bool ShowSolverHintsInPvP { get; set; } = true;
         public bool ShowDeckEditHighlights { get; set; } = true;
+        public bool ShowCardListOverlays { get; set; } = true;
         public bool CanUseProfileReader { get; set; } = true;
         public float DeckOptimizerCPU { get; set; } = 1.0f;
 

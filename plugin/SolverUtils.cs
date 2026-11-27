@@ -7,6 +7,7 @@ namespace TriadBuddyPlugin
         public static SolverGame? solverGame;
         public static SolverDeckOptimize? solverDeckOptimize;
         public static SolverPreGameDecks? solverPreGameDecks;
+        public static SolverPvpTournamentDecks? solverPvpTournamentDecks;
 
         public delegate void SolveDeckDelegate(SolverResult winChance);
 
@@ -24,6 +25,7 @@ namespace TriadBuddyPlugin
             solverGame = new SolverGame();
             solverDeckOptimize = new SolverDeckOptimize();
             solverPreGameDecks = new SolverPreGameDecks();
+            solverPvpTournamentDecks = new SolverPvpTournamentDecks();
 
             TriadGameSimulation.StaticInitialize();
         }

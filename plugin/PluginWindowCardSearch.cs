@@ -183,6 +183,10 @@ namespace TriadBuddyPlugin
             }
         }
 
+        // setting: other plugins can have their own card collection overlays. Window logic keeps running
+        // (it refreshes owned cards when collection opens), it's just not drawn
+        public override bool DrawConditions() => Service.pluginConfig.ShowCardListOverlays;
+
         public override void PreDraw()
         {
             Position = new Vector2(uiReaderCardList.cachedState.screenPos.X + uiReaderCardList.cachedState.screenSize.X + 10, uiReaderCardList.cachedState.screenPos.Y);

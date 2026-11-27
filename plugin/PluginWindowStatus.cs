@@ -8,6 +8,7 @@ using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using FFTriadBuddy;
 using System;
+using System.Linq;
 using System.Numerics;
 
 namespace TriadBuddyPlugin
@@ -51,8 +52,17 @@ namespace TriadBuddyPlugin
         private string? locConfigSolverHints;
         private string? locConfigSolverHintsPvP;
         private string? locConfigDeckEditHighlights;
+        private string? locConfigCardListOverlays;
         private string? locConfigOptimizerCPU;
         private string? locConfigOptimizerCPUHint;
+        private string? locPvpDecksTitle;
+        private string? locPvpDecksBuild;
+        private string? locPvpDecksHint;
+        private string? locPvpDecksConfirm;
+        private string? locPvpDecksConfirmYes;
+        private string? locPvpDecksCancel;
+        private string? locPvpDecksSaved;
+        private bool confirmPvpDecks;
         private bool hasCachedLocStrings;
 
         public PluginWindowStatus(UIReaderTriadGame uiReaderGame, UIReaderTriadPrep uiReaderPrep) : base("Triad Buddy")
@@ -105,8 +115,16 @@ namespace TriadBuddyPlugin
             locConfigSolverHints = Localization.Localize("CFG_GameToggleHints", "Show solver hints in game");
             locConfigSolverHintsPvP = Localization.Localize("CFG_GameToggleHintsPvP", "Show solver hints in PvP matches");
             locConfigDeckEditHighlights = Localization.Localize("CFG_DeckEditHighlights", "Show highlights in deck edit");
+            locConfigCardListOverlays = Localization.Localize("CFG_CardListOverlays", "Show overlays in card collection");
             locConfigOptimizerCPU = Localization.Localize("CFG_OptimizerParallelLoad", "CPU usage for Deck Optimizer");
             locConfigOptimizerCPUHint = Localization.Localize("CFG_OptimizerParallelLoadHint", "Controls number of logical processors used for calculations. Does not reduce load of individual CPUs!");
+            locPvpDecksTitle = Localization.Localize("CFG_PvpDecksTitle", "PvP tournament decks");
+            locPvpDecksBuild = Localization.Localize("CFG_PvpDecksBuild", "Build PvP tournament decks");
+            locPvpDecksHint = Localization.Localize("CFG_PvpDecksHint", "Optimizes decks from owned cards against tournament rules and strong opponent cards, then saves them in Gold Saucer deck slots 1-4: Durai Memorial, Spinner's Pull, Rowena Cup Classic, Manderville Tournament. Can take a few minutes.");
+            locPvpDecksConfirm = Localization.Localize("CFG_PvpDecksConfirm", "Overwrite Gold Saucer decks 1-4?");
+            locPvpDecksConfirmYes = Localization.Localize("CFG_PvpDecksConfirmYes", "Overwrite");
+            locPvpDecksCancel = Localization.Localize("CFG_PvpDecksCancel", "Cancel");
+            locPvpDecksSaved = Localization.Localize("CFG_PvpDecksSaved", "saved");
         }
 
         public override void OnOpen()
@@ -149,11 +167,13 @@ namespace TriadBuddyPlugin
             var showSolverHintsInGameCopy = Service.pluginConfig.ShowSolverHintsInGame;
             var showSolverHintsInPvPCopy = Service.pluginConfig.ShowSolverHintsInPvP;
             var showDeckEditHighlightsCopy = Service.pluginConfig.ShowDeckEditHighlights;
+            var showCardListOverlaysCopy = Service.pluginConfig.ShowCardListOverlays;
             var deckOptimizerCPUCopy = (int)(100 * Service.pluginConfig.DeckOptimizerCPU);
 
             hasChanges = ImGui.Checkbox(locConfigSolverHints, ref showSolverHintsInGameCopy) || hasChanges;
             hasChanges = ImGui.Checkbox(locConfigSolverHintsPvP, ref showSolverHintsInPvPCopy) || hasChanges;
             hasChanges = ImGui.Checkbox(locConfigDeckEditHighlights, ref showDeckEditHighlightsCopy) || hasChanges;
+            hasChanges = ImGui.Checkbox(locConfigCardListOverlays, ref showCardListOverlaysCopy) || hasChanges;
 
             ImGui.Spacing();
             ImGui.Text(locConfigOptimizerCPU);
@@ -172,8 +192,77 @@ namespace TriadBuddyPlugin
                 Service.pluginConfig.ShowSolverHintsInGame = showSolverHintsInGameCopy;
                 Service.pluginConfig.ShowSolverHintsInPvP = showSolverHintsInPvPCopy;
                 Service.pluginConfig.ShowDeckEditHighlights = showDeckEditHighlightsCopy;
+                Service.pluginConfig.ShowCardListOverlays = showCardListOverlaysCopy;
                 Service.pluginConfig.DeckOptimizerCPU = deckOptimizerCPUCopy * 0.01f;
                 Service.pluginConfig.Save();
+            }
+
+            ImGui.NewLine();
+            ImGui.Separator();
+            DrawPvpTournamentDecks();
+        }
+
+        private void DrawPvpTournamentDecks()
+        {
+            var builder = SolverUtils.solverPvpTournamentDecks;
+            if (builder == null)
+            {
+                return;
+            }
+
+            ImGui.Text(locPvpDecksTitle);
+            ImGui.SameLine();
+            ImGuiComponents.HelpMarker(locPvpDecksHint ?? "");
+
+            if (builder.IsRunning)
+            {
+                int currentIdx = builder.CurrentIdx;
+                var overlay = (currentIdx >= 0 && currentIdx < builder.tournaments.Length) ? builder.tournaments[currentIdx].name : "";
+                ImGui.ProgressBar(builder.GetProgress(), new Vector2(-1, 0), overlay);
+
+                if (ImGui.Button(locPvpDecksCancel))
+                {
+                    builder.Abort();
+                }
+            }
+            else if (confirmPvpDecks)
+            {
+                ImGui.TextColored(colorYellow, locPvpDecksConfirm);
+                if (ImGui.Button(locPvpDecksConfirmYes))
+                {
+                    confirmPvpDecks = false;
+                    builder.Start();
+                }
+                ImGui.SameLine();
+                if (ImGui.Button(locPvpDecksCancel))
+                {
+                    confirmPvpDecks = false;
+                }
+            }
+            else
+            {
+                if (ImGui.Button(locPvpDecksBuild))
+                {
+                    confirmPvpDecks = true;
+                }
+            }
+
+            foreach (var info in builder.tournaments)
+            {
+                var deck = info.deck;
+                if (deck == null)
+                {
+                    continue;
+                }
+
+                var cardsDesc = string.Join(", ", deck.knownCards.Select(x => x.Name.GetLocalized()));
+                ImGui.TextColored(info.isWritten ? colorOk : colorInactive, $"{info.deckIdx + 1}. {info.name} ({info.winChance:P0}{(info.isWritten ? ", " + locPvpDecksSaved : "")})");
+                ImGui.TextWrapped($"    {cardsDesc}");
+            }
+
+            if (!string.IsNullOrEmpty(builder.ErrorMessage))
+            {
+                ImGui.TextColored(colorErr, builder.ErrorMessage);
             }
         }
 
