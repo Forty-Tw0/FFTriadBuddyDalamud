@@ -22,9 +22,15 @@ namespace TriadBuddyPlugin
         private ScannerTriad.GameState? cachedScreenState;
         public ScannerTriad.GameState? DebugScreenState => cachedScreenState;
 
+        // PvP: personal build only, see SolverGamePvp
+        private SolverGamePvp pvpSolver = new();
+        public SolverGamePvp DebugPvpSolver => pvpSolver;
+        public bool isPvPMatch;
+
         public TriadNpc? lastGameNpc;
         public TriadNpc? currentNpc;
-        public TriadCard? moveCard => screenMemory.deckBlue?.GetCard(moveCardIdx);
+        private TriadDeckInstance? moveDeckBlue;
+        public TriadCard? moveCard => moveDeckBlue?.GetCard(moveCardIdx);
         public int moveCardIdx;
         public int moveBoardIdx;
         public SolverResult moveWinChance;
@@ -35,6 +41,45 @@ namespace TriadBuddyPlugin
 
         public event Action<bool>? OnMoveChanged;
 
+        public SolverGame()
+        {
+            pvpSolver.getProfileDecks = GetProfileDecks;
+        }
+
+        private static List<TriadCard[]> GetProfileDecks()
+        {
+            // player's saved decks, used for finding card taken by swap rule in PvP matches
+            var result = new List<TriadCard[]>();
+            var profileDecks = SolverUtils.solverPreGameDecks?.profileGS?.GetPlayerDecks();
+            if (profileDecks != null)
+            {
+                var cardDB = TriadCardDB.Get();
+                foreach (var deckOb in profileDecks)
+                {
+                    if (deckOb == null)
+                    {
+                        continue;
+                    }
+
+                    var cards = new TriadCard[deckOb.cardIds.Length];
+                    bool isValid = true;
+                    for (int idx = 0; idx < cards.Length && isValid; idx++)
+                    {
+                        var cardOb = cardDB.FindById(deckOb.cardIds[idx]);
+                        isValid = cardOb != null;
+                        cards[idx] = cardOb!;
+                    }
+
+                    if (isValid)
+                    {
+                        result.Add(cards);
+                    }
+                }
+            }
+
+            return result;
+        }
+
         public async void UpdateGame(UIStateTriadGame stateOb)
         {
             status = Status.NoErrors;
@@ -44,7 +89,10 @@ namespace TriadBuddyPlugin
             {
                 var parseCtx = new GameUIParser();
                 screenOb = stateOb.ToTriadScreenState(parseCtx);
-                currentNpc = stateOb.ToTriadNpc(parseCtx);
+                isPvPMatch = stateOb.isPvP;
+
+                // PvP: opponent is not a npc, don't treat it as error
+                currentNpc = isPvPMatch ? null : stateOb.ToTriadNpc(parseCtx);
 
                 if (parseCtx.HasErrors)
                 {
@@ -66,8 +114,19 @@ namespace TriadBuddyPlugin
             {
                 lastGameNpc = currentNpc;
             }
+            else if (isPvPMatch)
+            {
+                // don't let npc stats tracker pick up PvP match results
+                lastGameNpc = null;
+            }
 
             cachedScreenState = screenOb;
+            if (isPvPMatch)
+            {
+                UpdateGamePvP(screenOb);
+                return;
+            }
+
             if (currentNpc != null &&
                 screenOb != null && screenOb.turnState == ScannerTriad.ETurnState.Active &&
                 stateOb != null && !stateOb.isPvP)
@@ -87,6 +146,7 @@ namespace TriadBuddyPlugin
                         var nextMoveInfo = await UpdateGameRunSolver();
 
                         hasMove = true;
+                        moveDeckBlue = screenMemory.deckBlue;
                         moveCardIdx = nextMoveInfo.Item1;
                         moveBoardIdx = (moveCardIdx < 0) ? -1 : nextMoveInfo.Item2;
                         moveWinChance = nextMoveInfo.Item3;
@@ -123,6 +183,61 @@ namespace TriadBuddyPlugin
                 }
             }
             else if (hasMove)
+            {
+                hasMove = false;
+                OnMoveChanged?.Invoke(hasMove);
+            }
+        }
+
+        private void UpdateGamePvP(ScannerTriad.GameState? screenOb)
+        {
+            var gameState = (screenOb != null && !HasErrors) ? pvpSolver.UpdateGameState(screenOb) : null;
+            if (gameState != null && Service.pluginConfig.ShowSolverHintsInPvP)
+            {
+#if DEBUG
+                pvpSolver.gameSolver.agent.debugFlags = TriadGameAgent.DebugFlags.ShowMoveStart | TriadGameAgent.DebugFlags.ShowMoveDetails;
+#endif // DEBUG
+
+                SolverUtils.solverDeckOptimize?.SetPauseForGameSolver(true);
+
+                pvpSolver.gameSolver.FindNextMove(gameState, out int bestCardIdx, out int bestBoardPos, out var solverResult);
+
+                if ((gameState.forcedCardIdx >= 0) && (bestCardIdx != gameState.forcedCardIdx))
+                {
+                    Service.logger.Warning($"PvP solver selected card [{bestCardIdx}], but game wants: [{gameState.forcedCardIdx}] !");
+                    bestCardIdx = gameState.forcedCardIdx;
+                }
+
+                hasMove = true;
+                moveDeckBlue = gameState.deckBlue;
+                moveCardIdx = bestCardIdx;
+                moveBoardIdx = (moveCardIdx < 0) ? -1 : bestBoardPos;
+                moveWinChance = solverResult;
+
+                Logger.WriteLine("  PvP suggested move: [{0}] {1} (expected: {2})",
+                    moveBoardIdx,
+                    moveCard != null ? moveCard.Name.GetCodeName() : "??",
+                    moveWinChance.expectedResult);
+
+                SolverUtils.solverDeckOptimize?.SetPauseForGameSolver(false);
+                OnMoveChanged?.Invoke(hasMove);
+            }
+            else if (hasMove)
+            {
+                hasMove = false;
+                OnMoveChanged?.Invoke(hasMove);
+            }
+        }
+
+        /// <summary>
+        /// Game UI was closed (match finished)
+        /// </summary>
+        public void OnGameClosed()
+        {
+            pvpSolver.OnGameClosed();
+            isPvPMatch = false;
+
+            if (hasMove)
             {
                 hasMove = false;
                 OnMoveChanged?.Invoke(hasMove);

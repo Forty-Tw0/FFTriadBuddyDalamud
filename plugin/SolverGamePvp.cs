@@ -1,0 +1,454 @@
+using FFTriadBuddy;
+using MgAl2O4.Utils;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TriadBuddyPlugin
+{
+    /// <summary>
+    /// Game solver input for PvP matches (personal build only, keep it out of official repo!)
+    ///
+    /// Plugin reads exact game state from memory, so unlike npc matches there's no need for TriadGameScreenMemory guesswork,
+    /// solver state is built from scratch on every update: board, blue hand and visible red cards are known,
+    /// hidden red cards are modeled by a pool of strong cards (red deck is unknown).
+    ///
+    /// Swap rule: card that disappeared from blue hand is in red hand now. It's identified at the start of match
+    /// by comparing blue hand with player's decks (profile or learned from previous matches) and added to red deck as known card.
+    /// </summary>
+    public class SolverGamePvp
+    {
+        public const int HandSize = 5;
+        public const int MaxPoolSize = 10;                  // deck instance masks: 5 on hand + known + pool <= 15
+
+        public TriadGameSolver gameSolver = new();
+        public TriadDeckInstanceScreen? deckBlue;
+        public TriadDeckInstanceScreen? deckRed;
+
+        // card taken from blue hand by swap rule, null = unknown or no swap
+        public TriadCard? swappedLostCard;
+        public int swappedBlueSlotIdx = -1;
+
+        private bool hasCheckedMatchStart;
+        private int lastNumOnBoard;
+        private TriadCard?[]? learnedDeck;
+        private TriadDeck? cachedThreatDeck;
+        private readonly Dictionary<TriadCard, TriadDeck> cachedThreatDecksWithKnown = new();
+
+        public Func<List<TriadCard[]>>? getProfileDecks;
+
+        /// <summary>
+        /// Game UI was closed (or failed to read): look for start of a new match in next updates.
+        /// Swap data is kept, UI reader can report transient errors mid match too.
+        /// </summary>
+        public void OnGameClosed()
+        {
+            hasCheckedMatchStart = false;
+            lastNumOnBoard = 0;
+        }
+
+        /// <summary>
+        /// Call on every game update, returns null when there's nothing to solve
+        /// </summary>
+        public TriadGameSimulationState? UpdateGameState(ScannerTriad.GameState screenOb)
+        {
+            UpdateMatchStart(screenOb);
+
+            if (screenOb.turnState != ScannerTriad.ETurnState.Active)
+            {
+                return null;
+            }
+
+            UpdateModifiers(screenOb.mods);
+
+            int hiddenCardId = TriadCardDB.Get().hiddenCard.Id;
+            var gameState = new TriadGameSimulationState
+            {
+                state = ETriadGameState.InProgressBlue,
+                numCardsPlaced = 0,
+            };
+
+            for (int idx = 0; idx < gameState.board.Length; idx++)
+            {
+                var cardOb = screenOb.board[idx];
+                if (cardOb != null)
+                {
+                    gameState.board[idx] = new TriadCardInstance(cardOb, screenOb.boardOwner[idx]);
+                    gameState.numCardsPlaced++;
+                }
+            }
+
+            // blue: everything is visible
+            deckBlue = new TriadDeckInstanceScreen();
+            deckBlue.UpdateAvailableCards(screenOb.blueDeck!);
+
+            // red: visible cards + (swapped blue card) + pool for hidden ones
+            int numHidden = 0;
+            for (int idx = 0; idx < HandSize; idx++)
+            {
+                numHidden += (screenOb.redDeck[idx] != null && screenOb.redDeck[idx]!.Id == hiddenCardId) ? 1 : 0;
+            }
+
+            bool isLostCardHidden = (swappedLostCard != null) && (numHidden > 0) &&
+                !screenOb.redDeck.Contains(swappedLostCard) &&
+                !screenOb.blueDeck.Contains(swappedLostCard) &&
+                !screenOb.board.Contains(swappedLostCard);
+
+            var redDeckOb = GetThreatDeck(isLostCardHidden ? swappedLostCard : null);
+            deckRed = new TriadDeckInstanceScreen { deck = redDeckOb };
+            deckRed.UpdateAvailableCards(screenOb.redDeck!);
+
+            int numKnown = redDeckOb.knownCards.Count;
+            if (numKnown > 0)
+            {
+                deckRed.availableCardMask |= 1 << HandSize;
+            }
+
+            // pool can be used only as many times as there are hidden cards left (minus known one)
+            int poolBudget = Math.Max(0, numHidden - numKnown);
+            int maxUnknownToUse = HandSize - numKnown;
+            if (poolBudget > 0)
+            {
+                for (int idx = 0; idx < redDeckOb.unknownCardPool.Count; idx++)
+                {
+                    int cardMask = 1 << (HandSize + numKnown + idx);
+                    deckRed.availableCardMask |= cardMask;
+                    deckRed.unknownPoolMask |= cardMask;
+                }
+            }
+            deckRed.numUnknownPlaced = Math.Max(0, maxUnknownToUse - poolBudget);
+
+            gameState.deckBlue = deckBlue;
+            gameState.deckRed = deckRed;
+            gameState.forcedCardIdx = (screenOb.forcedBlueCard != null) ? deckBlue.GetCardIndex(screenOb.forcedBlueCard) : -1;
+
+            foreach (var mod in gameSolver.simulation.modifiers)
+            {
+                mod.OnScreenUpdate(gameState);
+            }
+
+            return gameState;
+        }
+
+        private void UpdateModifiers(List<TriadGameModifier> screenMods)
+        {
+            // same setup as TriadGameScreenMemory: no special rules (they apply only to match start), just features
+            var simMods = gameSolver.simulation.modifiers;
+            bool hasChanges = (simMods.Count != screenMods.Count) || !simMods.All(screenMods.Contains);
+            if (hasChanges)
+            {
+                simMods.Clear();
+                simMods.AddRange(screenMods);
+                gameSolver.simulation.specialRules = ETriadGameSpecialMod.None;
+                gameSolver.simulation.modFeatures = TriadGameModifier.EFeature.None;
+                foreach (var mod in simMods)
+                {
+                    gameSolver.simulation.modFeatures |= mod.GetFeatures();
+                }
+            }
+        }
+
+        #region match start: swap detection
+
+        private void UpdateMatchStart(ScannerTriad.GameState screenOb)
+        {
+            int numOnBoard = screenOb.board.Count(x => x != null);
+
+            // board was cleared = next match, unless it's sudden death restart (no new swap there, hand is a mix of both decks)
+            // with sudden death rule rely on game UI closing between matches
+            bool hasSuddenDeath = screenOb.mods.Exists(x => x is TriadGameModifierSuddenDeath);
+            if (numOnBoard <= 1 && lastNumOnBoard > 1 && !hasSuddenDeath)
+            {
+                hasCheckedMatchStart = false;
+                swappedLostCard = null;
+                swappedBlueSlotIdx = -1;
+            }
+            lastNumOnBoard = numOnBoard;
+
+            if (hasCheckedMatchStart)
+            {
+                return;
+            }
+
+            bool hasFullHand = screenOb.blueDeck.All(x => x != null);
+            if (numOnBoard > 1 || !hasFullHand)
+            {
+                if (numOnBoard <= 1)
+                {
+                    // new match, but blue already placed a card: too late for swap detection
+                    swappedLostCard = null;
+                    swappedBlueSlotIdx = -1;
+                }
+
+                // mid match (plugin loaded or UI reader recovered from errors): keep whatever is known
+                hasCheckedMatchStart = numOnBoard > 1;
+                return;
+            }
+
+            hasCheckedMatchStart = true;
+            swappedLostCard = null;
+            swappedBlueSlotIdx = -1;
+
+            var handCards = screenOb.blueDeck.Select(x => x!).ToArray();
+            bool hasSwapRule = screenOb.mods.Exists(x => x is TriadGameModifierSwap);
+            bool hasOwnDeck = !screenOb.mods.Exists(x => x is TriadGameModifierDraft || x is TriadGameModifierRandom);
+
+            if (!hasOwnDeck)
+            {
+                Logger.WriteLine("PvP match start: draft/random rule, hand is not player's deck");
+                return;
+            }
+
+            if (!hasSwapRule)
+            {
+                LearnDeck(handCards, -1, null);
+                return;
+            }
+
+            var referenceDecks = new List<TriadCard?[]>();
+            if (learnedDeck != null)
+            {
+                referenceDecks.Add(learnedDeck);
+            }
+
+            var profileDecks = getProfileDecks?.Invoke();
+            if (profileDecks != null)
+            {
+                referenceDecks.AddRange(profileDecks);
+            }
+
+            // 1. slot that received red card: the only card on hand that player doesn't own (decks can't use those)
+            int swapSlotIdx = FindUnownedCardSlot(handCards);
+
+            // 2. ...or the only slot that is different than reference decks (all of them need to agree)
+            if (swapSlotIdx < 0)
+            {
+                var diffSlots = referenceDecks.Select(x => FindSingleDiffSlot(handCards, x)).Where(x => x >= 0).Distinct().ToList();
+                swapSlotIdx = (diffSlots.Count == 1) ? diffSlots[0] : -1;
+            }
+
+            // 3. card from that slot: reference decks matching hand on every other slot (all of them need to agree)
+            TriadCard? lostCard = null;
+            if (swapSlotIdx >= 0)
+            {
+                var lostCards = referenceDecks.Select(x => FindLostCard(handCards, x, swapSlotIdx)).Where(x => x != null).Distinct().ToList();
+                lostCard = (lostCards.Count == 1) ? lostCards[0] : null;
+            }
+
+            swappedBlueSlotIdx = swapSlotIdx;
+            swappedLostCard = lostCard;
+
+            Logger.WriteLine("PvP match start: swap blue[{0}]:{1}, lost:{2} (references:{3})",
+                swapSlotIdx,
+                swapSlotIdx >= 0 ? handCards[swapSlotIdx].Name.GetCodeName() : "??",
+                lostCard != null ? lostCard.Name.GetCodeName() : "??",
+                referenceDecks.Count);
+
+            if (swapSlotIdx >= 0)
+            {
+                LearnDeck(handCards, swapSlotIdx, lostCard);
+            }
+        }
+
+        private void LearnDeck(TriadCard[] handCards, int swapSlotIdx, TriadCard? lostCard)
+        {
+            // more than one slot changed = player switched to another deck, forget everything about old one
+            int numChanged = 0;
+            if (learnedDeck != null)
+            {
+                for (int idx = 0; idx < HandSize; idx++)
+                {
+                    numChanged += (idx != swapSlotIdx && learnedDeck[idx] != null && learnedDeck[idx] != handCards[idx]) ? 1 : 0;
+                }
+            }
+
+            if (learnedDeck == null || numChanged > 1)
+            {
+                learnedDeck = new TriadCard?[HandSize];
+            }
+
+            for (int idx = 0; idx < HandSize; idx++)
+            {
+                if (idx != swapSlotIdx)
+                {
+                    learnedDeck[idx] = handCards[idx];
+                }
+                else if (lostCard != null)
+                {
+                    learnedDeck[idx] = lostCard;
+                }
+            }
+
+            Logger.WriteLine("PvP learned deck: {0}", string.Join(", ", learnedDeck.Select(x => (x != null) ? x.Name.GetCodeName() : "??")));
+        }
+
+        private static int FindUnownedCardSlot(TriadCard[] handCards)
+        {
+            var ownedCards = PlayerSettingsDB.Get().ownedCards;
+            if (ownedCards.Count == 0)
+            {
+                return -1;
+            }
+
+            int slotIdx = -1;
+            int numUnowned = 0;
+            for (int idx = 0; idx < handCards.Length; idx++)
+            {
+                if (!ownedCards.Contains(handCards[idx]))
+                {
+                    slotIdx = idx;
+                    numUnowned++;
+                }
+            }
+
+            return (numUnowned == 1) ? slotIdx : -1;
+        }
+
+        private static int FindSingleDiffSlot(TriadCard[] handCards, TriadCard?[] expectedCards)
+        {
+            if (expectedCards.Length != handCards.Length)
+            {
+                return -1;
+            }
+
+            int slotIdx = -1;
+            int numDiffs = 0;
+            for (int idx = 0; idx < handCards.Length; idx++)
+            {
+                if (expectedCards[idx] != null && handCards[idx] != expectedCards[idx])
+                {
+                    slotIdx = idx;
+                    numDiffs++;
+                }
+            }
+
+            // lost card still being on hand (in another slot) means cards were reordered, not swapped
+            bool isValid = (numDiffs == 1) && (Array.IndexOf(handCards, expectedCards[slotIdx]) < 0);
+            return isValid ? slotIdx : -1;
+        }
+
+        private static TriadCard? FindLostCard(TriadCard[] handCards, TriadCard?[] expectedCards, int swapSlotIdx)
+        {
+            if (expectedCards.Length != handCards.Length)
+            {
+                return null;
+            }
+
+            // reference deck must agree with hand on every other slot, otherwise it's not the deck being used
+            // (empty slot in reference = not learned yet, ignore)
+            for (int idx = 0; idx < handCards.Length; idx++)
+            {
+                if (idx != swapSlotIdx && expectedCards[idx] != null && handCards[idx] != expectedCards[idx])
+                {
+                    return null;
+                }
+            }
+
+            var lostCard = expectedCards[swapSlotIdx];
+            bool isValid = (lostCard != null) && (lostCard != handCards[swapSlotIdx]) && (Array.IndexOf(handCards, lostCard) < 0);
+            return isValid ? lostCard : null;
+        }
+
+        #endregion
+
+        #region opponent model
+
+        public TriadDeck GetThreatDeck(TriadCard? knownCard)
+        {
+            if (knownCard == null)
+            {
+                if (cachedThreatDeck == null || cachedThreatDeck.unknownCardPool.Count == 0)
+                {
+                    cachedThreatDeck = BuildThreatDeck(TriadCardDB.Get().cards, null);
+                }
+
+                return cachedThreatDeck;
+            }
+
+            if (!cachedThreatDecksWithKnown.TryGetValue(knownCard, out var deckOb) || deckOb.unknownCardPool.Count == 0)
+            {
+                deckOb = BuildThreatDeck(TriadCardDB.Get().cards, knownCard);
+                cachedThreatDecksWithKnown[knownCard] = deckOb;
+            }
+
+            return deckOb;
+        }
+
+        /// <summary>
+        /// Pool of strong cards covering highest numbers on every side, used in place of hidden red cards.
+        /// Deck rules allow at most one 5 star and two 4+ star cards, so most of red hand will be 3 star or lower:
+        /// - best card for each side (up to 3 star)
+        /// - best card for each side (4 star)
+        /// - best 5 star cards
+        /// - fill rest with strongest remaining (up to 3 star)
+        /// </summary>
+        public static TriadDeck BuildThreatDeck(IEnumerable<TriadCard?> allCards, TriadCard? knownCard)
+        {
+            var candidates = allCards.Where(x => x != null && x.IsValid() && x.Id > 0 && x != knownCard).Select(x => x!).ToList();
+            int maxPoolSize = (knownCard != null) ? (MaxPoolSize - 1) : MaxPoolSize;
+            var pool = new List<TriadCard>();
+
+            var commonCards = candidates.Where(x => x.Rarity <= ETriadCardRarity.Rare).ToList();
+            var epicCards = candidates.Where(x => x.Rarity == ETriadCardRarity.Epic).ToList();
+            var legendaryCards = candidates.Where(x => x.Rarity == ETriadCardRarity.Legendary).ToList();
+
+            for (int sideIdx = 0; sideIdx < 4; sideIdx++)
+            {
+                AddBestForSide(pool, commonCards, sideIdx, maxPoolSize);
+            }
+
+            for (int sideIdx = 0; sideIdx < 4; sideIdx++)
+            {
+                AddBestForSide(pool, epicCards, sideIdx, maxPoolSize);
+            }
+
+            AddStrongest(pool, legendaryCards, 2, maxPoolSize);
+            AddStrongest(pool, commonCards, maxPoolSize - pool.Count, maxPoolSize);
+
+            var knownCards = new List<TriadCard>();
+            if (knownCard != null)
+            {
+                knownCards.Add(knownCard);
+            }
+
+            return new TriadDeck(knownCards, pool);
+        }
+
+        private static int GetSum(TriadCard card) => card.Sides[0] + card.Sides[1] + card.Sides[2] + card.Sides[3];
+
+        private static void AddBestForSide(List<TriadCard> pool, List<TriadCard> candidates, int sideIdx, int maxPoolSize)
+        {
+            if (pool.Count >= maxPoolSize)
+            {
+                return;
+            }
+
+            var bestCard = candidates
+                .Where(x => !pool.Contains(x))
+                .OrderByDescending(x => x.Sides[sideIdx])
+                .ThenByDescending(GetSum)
+                .ThenBy(x => x.Id)
+                .FirstOrDefault();
+
+            if (bestCard != null)
+            {
+                pool.Add(bestCard);
+            }
+        }
+
+        private static void AddStrongest(List<TriadCard> pool, List<TriadCard> candidates, int numCards, int maxPoolSize)
+        {
+            numCards = Math.Min(numCards, maxPoolSize - pool.Count);
+            if (numCards > 0)
+            {
+                pool.AddRange(candidates
+                    .Where(x => !pool.Contains(x))
+                    .OrderByDescending(GetSum)
+                    .ThenBy(x => x.Id)
+                    .Take(numCards));
+            }
+        }
+
+        #endregion
+    }
+}

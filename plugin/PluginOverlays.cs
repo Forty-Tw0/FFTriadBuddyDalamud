@@ -68,7 +68,9 @@ namespace TriadBuddyPlugin
 
         private void DrawGameOverlay()
         {
-            if (uiReaderGame == null || uiReaderGame.status != UIReaderTriadGame.Status.NoErrors)
+            // PvP: personal build only, reader reports PvPMatch status there but game state is valid
+            bool isValidPvP = (uiReaderGame != null) && (uiReaderGame.status == UIReaderTriadGame.Status.PvPMatch) && Service.pluginConfig.ShowSolverHintsInPvP;
+            if (uiReaderGame == null || (uiReaderGame.status != UIReaderTriadGame.Status.NoErrors && !isValidPvP))
             {
                 hasGameOverlay = false;
                 return;
