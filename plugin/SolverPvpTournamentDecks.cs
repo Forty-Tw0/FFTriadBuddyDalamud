@@ -129,7 +129,13 @@ namespace TriadBuddyPlugin
 
             // optimizer works against npc: fake one with tournament rules and pool of strong cards (5 from pool per match)
             var opponent = new TriadNpc(0, rules, new List<TriadCard>(), threatDeck);
+            // one entry per deck slot, null = not locked (empty list = all slots locked, optimizer skips everything!)
             var lockedCards = new List<TriadCard>();
+            for (int idx = 0; idx < 5; idx++)
+            {
+                lockedCards.Add(null!);
+            }
+
             var regionMods = Array.Empty<TriadGameModifier>();
 
             var optimizer = new TriadDeckOptimizer();
@@ -144,19 +150,23 @@ namespace TriadBuddyPlugin
             optimizer.parallelLoadPct = (Service.pluginConfig.DeckOptimizerCPU >= 1.0f) ? -1 : Service.pluginConfig.DeckOptimizerCPU;
             await optimizer.Process(opponent, regionMods, lockedCards);
 
-            if (info.deck == null && optimizer.optimizedDeck != null && optimizer.optimizedDeck.knownCards.Count == 5)
+            if (info.deck == null && optimizer.optimizedDeck != null && optimizer.optimizedDeck.knownCards.Count == 5 && optimizer.optimizedDeck.knownCards.All(x => x != null))
             {
                 info.deck = optimizer.optimizedDeck;
             }
 
             info.isDone = !abortRequested;
+            if (info.isDone && info.deck == null)
+            {
+                ErrorMessage = $"Failed to build deck for {info.name}";
+            }
             Logger.WriteLine("PvP tournament deck: {0} => {1} ({2:P0})", info.name, info.deck?.ToString() ?? "none", info.winChance);
         }
 
         private Task WriteDeckToProfile(TournamentInfo info)
         {
             var deck = info.deck;
-            if (deck == null || deck.knownCards.Count != 5)
+            if (deck == null || deck.knownCards.Count != 5 || deck.knownCards.Any(x => x == null))
             {
                 return Task.CompletedTask;
             }
