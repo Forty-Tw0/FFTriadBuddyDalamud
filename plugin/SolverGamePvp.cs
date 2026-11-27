@@ -25,6 +25,10 @@ namespace TriadBuddyPlugin
         public TriadDeckInstanceScreen? deckBlue;
         public TriadDeckInstanceScreen? deckRed;
 
+        // PvP can put player on either side of game UI, solver state is mirrored so that player is always blue
+        public bool isPlayerRed;
+        private bool hasPlayerSide;
+
         // card taken from blue hand by swap rule, null = unknown or no swap
         public TriadCard? swappedLostCard;
         public int swappedBlueSlotIdx = -1;
@@ -45,6 +49,91 @@ namespace TriadBuddyPlugin
         {
             hasCheckedMatchStart = false;
             lastNumOnBoard = 0;
+            hasPlayerSide = false;
+            isPlayerRed = false;
+        }
+
+        /// <summary>
+        /// Find which side of game UI belongs to player, call before converting UI state to solver input.
+        /// Player's hand is never hidden, opponent's hand has hidden cards unless open rules show them.
+        /// When both hands are fully visible from the start, use owned cards and player's decks instead.
+        /// Decision sticks until game UI is closed, or until hidden cards point to the other side.
+        /// </summary>
+        public bool UpdatePlayerSide(UIStateTriadGame stateOb)
+        {
+            int numHiddenBlue = stateOb.blueDeck.Count(x => x != null && x.IsHidden);
+            int numHiddenRed = stateOb.redDeck.Count(x => x != null && x.IsHidden);
+
+            if (numHiddenBlue == 0 && numHiddenRed > 0)
+            {
+                SetPlayerSide(false, "hidden red cards");
+            }
+            else if (numHiddenRed == 0 && numHiddenBlue > 0)
+            {
+                SetPlayerSide(true, "hidden blue cards");
+            }
+            else if (!hasPlayerSide)
+            {
+                var parseCtx = new GameUIParser();
+                int scoreBlue = GetPlayerHandScore(stateOb.blueDeck, parseCtx);
+                int scoreRed = GetPlayerHandScore(stateOb.redDeck, parseCtx);
+                if (scoreBlue != scoreRed)
+                {
+                    SetPlayerSide(scoreRed > scoreBlue, $"hand score blue:{scoreBlue} red:{scoreRed}");
+                }
+            }
+
+            return isPlayerRed;
+        }
+
+        private void SetPlayerSide(bool isRed, string reason)
+        {
+            if (!hasPlayerSide || isPlayerRed != isRed)
+            {
+                Logger.WriteLine("PvP player side: {0} ({1})", isRed ? "red" : "blue", reason);
+            }
+
+            hasPlayerSide = true;
+            isPlayerRed = isRed;
+        }
+
+        private int GetPlayerHandScore(UIStateTriadCard[] hand, GameUIParser parseCtx)
+        {
+            var cards = hand.Select(x => (x != null && x.isPresent && !x.IsHidden) ? x.ToTriadCard(parseCtx) : null).ToArray();
+            var ownedCards = PlayerSettingsDB.Get().ownedCards;
+
+            // owned cards: weak signal, opponent can own same cards
+            int score = cards.Count(x => x != null && ownedCards.Contains(x));
+
+            // matching player's deck on 4+ slots (swap rule can change one): strong signal
+            var referenceDecks = new List<TriadCard?[]>();
+            if (learnedDeck != null)
+            {
+                referenceDecks.Add(learnedDeck);
+            }
+
+            var profileDecks = getProfileDecks?.Invoke();
+            if (profileDecks != null)
+            {
+                referenceDecks.AddRange(profileDecks);
+            }
+
+            foreach (var deckCards in referenceDecks)
+            {
+                int numMatching = 0;
+                for (int idx = 0; idx < HandSize && idx < cards.Length && idx < deckCards.Length; idx++)
+                {
+                    numMatching += (cards[idx] != null && cards[idx] == deckCards[idx]) ? 1 : 0;
+                }
+
+                if (numMatching >= HandSize - 1)
+                {
+                    score += 10;
+                    break;
+                }
+            }
+
+            return score;
         }
 
         /// <summary>

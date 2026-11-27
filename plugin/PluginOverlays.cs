@@ -19,6 +19,7 @@ namespace TriadBuddyPlugin
         private bool hasGameOverlay;
         private uint gameCardColor;
         private int gameCardIdx;
+        private bool gameCardOnRedSide;
         private int gameBoardIdx;
 
         // overlay: deck selection
@@ -44,6 +45,7 @@ namespace TriadBuddyPlugin
             {
                 gameBoardIdx = SolverUtils.solverGame.moveBoardIdx;
                 gameCardIdx = SolverUtils.solverGame.moveCardIdx;
+                gameCardOnRedSide = SolverUtils.solverGame.isPlayerRed;
                 gameCardColor = GetChanceColor(SolverUtils.solverGame.moveWinChance);
             }
             else
@@ -78,7 +80,10 @@ namespace TriadBuddyPlugin
 
             if (Service.pluginConfig.ShowSolverHintsInGame)
             {
-                var (deckCardPos, deckCardSize) = uiReaderGame.GetBlueCardPosAndSize(gameCardIdx);
+                // PvP: player can be on red side, solver's card index refers to player's hand
+                var (deckCardPos, deckCardSize) = gameCardOnRedSide ?
+                    uiReaderGame.GetRedCardPosAndSize(gameCardIdx) :
+                    uiReaderGame.GetBlueCardPosAndSize(gameCardIdx);
                 var (boardCardPos, boardCardSize) = uiReaderGame.GetBoardCardPosAndSize(gameBoardIdx);
 
                 var drawCardPos = deckCardPos + ImGuiHelpers.MainViewport.Pos;

@@ -26,6 +26,7 @@ namespace TriadBuddyPlugin
         private SolverGamePvp pvpSolver = new();
         public SolverGamePvp DebugPvpSolver => pvpSolver;
         public bool isPvPMatch;
+        public bool isPlayerRed;            // PvP: player's hand is on red side of game UI (solver state is mirrored)
 
         public TriadNpc? lastGameNpc;
         public TriadNpc? currentNpc;
@@ -88,8 +89,9 @@ namespace TriadBuddyPlugin
             if (stateOb != null)
             {
                 var parseCtx = new GameUIParser();
-                screenOb = stateOb.ToTriadScreenState(parseCtx);
                 isPvPMatch = stateOb.isPvP;
+                isPlayerRed = isPvPMatch && pvpSolver.UpdatePlayerSide(stateOb);
+                screenOb = stateOb.ToTriadScreenState(parseCtx, isPlayerRed);
 
                 // PvP: opponent is not a npc, don't treat it as error
                 currentNpc = isPvPMatch ? null : stateOb.ToTriadNpc(parseCtx);
@@ -236,6 +238,7 @@ namespace TriadBuddyPlugin
         {
             pvpSolver.OnGameClosed();
             isPvPMatch = false;
+            isPlayerRed = false;
 
             if (hasMove)
             {

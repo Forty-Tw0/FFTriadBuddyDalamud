@@ -3,7 +3,7 @@
     "Author": "42",
     "Name": "TriadBuddyPVP",
     "InternalName": "TriadBuddyPVP",
-    "AssemblyVersion": "1.15.0.1",
+    "AssemblyVersion": "1.15.0.2",
     "Punchline": "Triple triad solver",
     "Description": "Triple triad solver, personal build with PvP hints.\n- highlights next move during mini game (NPC and PvP matches)\n- evaluates all deck presets before match\n- deck optimizer for NPC\n- adds more details to card collection window",
     "ApplicableVersion": "any",

@@ -338,6 +338,25 @@ namespace TriadBuddyPlugin
             return (Vector2.Zero, Vector2.Zero);
         }
 
+        public unsafe (Vector2, Vector2) GetRedCardPosAndSize(int idx)
+        {
+            if (addonPtr != IntPtr.Zero)
+            {
+                var addon = (AddonTripleTriad*)addonPtr;
+                switch (idx)
+                {
+                    case 0: return GetCardPosAndSize(addon->RedDeck0);
+                    case 1: return GetCardPosAndSize(addon->RedDeck1);
+                    case 2: return GetCardPosAndSize(addon->RedDeck2);
+                    case 3: return GetCardPosAndSize(addon->RedDeck3);
+                    case 4: return GetCardPosAndSize(addon->RedDeck4);
+                    default: break;
+                }
+            }
+
+            return (Vector2.Zero, Vector2.Zero);
+        }
+
         public unsafe (Vector2, Vector2) GetBoardCardPosAndSize(int idx)
         {
             if (addonPtr != IntPtr.Zero)

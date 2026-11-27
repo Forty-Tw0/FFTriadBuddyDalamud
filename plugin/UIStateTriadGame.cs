@@ -167,7 +167,8 @@ namespace TriadBuddyPlugin
             return list;
         }
 
-        public ScannerTriad.GameState ToTriadScreenState(GameUIParser ctx)
+        /// <param name="isPlayerRed">PvP: player is on red side of game UI, swap sides so that solver's blue is always the player</param>
+        public ScannerTriad.GameState ToTriadScreenState(GameUIParser ctx, bool isPlayerRed = false)
         {
             var screenOb = new ScannerTriad.GameState();
             screenOb.mods = ToTriadModifier(ctx);
@@ -177,18 +178,21 @@ namespace TriadBuddyPlugin
             {
                 screenOb.board[idx] = board[idx].ToTriadCard(ctx);
                 screenOb.boardOwner[idx] =
-                    (board[idx].owner == 1) ? ETriadCardOwner.Blue :
-                    (board[idx].owner == 2) ? ETriadCardOwner.Red :
+                    (board[idx].owner == 1) ? (isPlayerRed ? ETriadCardOwner.Red : ETriadCardOwner.Blue) :
+                    (board[idx].owner == 2) ? (isPlayerRed ? ETriadCardOwner.Blue : ETriadCardOwner.Red) :
                      ETriadCardOwner.Unknown;
             }
 
-            bool hasForcedMove = (move == 2);
-            for (int idx = 0; idx < blueDeck.Length; idx++)
-            {
-                screenOb.blueDeck[idx] = blueDeck[idx].ToTriadCard(ctx);
-                screenOb.redDeck[idx] = redDeck[idx].ToTriadCard(ctx);
+            var playerDeck = isPlayerRed ? redDeck : blueDeck;
+            var opponentDeck = isPlayerRed ? blueDeck : redDeck;
 
-                if (hasForcedMove && blueDeck[idx].isPresent && !blueDeck[idx].isLocked)
+            bool hasForcedMove = (move == 2);
+            for (int idx = 0; idx < playerDeck.Length; idx++)
+            {
+                screenOb.blueDeck[idx] = playerDeck[idx].ToTriadCard(ctx);
+                screenOb.redDeck[idx] = opponentDeck[idx].ToTriadCard(ctx);
+
+                if (hasForcedMove && playerDeck[idx].isPresent && !playerDeck[idx].isLocked)
                 {
                     screenOb.forcedBlueCard = screenOb.blueDeck[idx];
                 }
