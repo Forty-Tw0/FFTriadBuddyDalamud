@@ -79,6 +79,9 @@ namespace TriadBuddyPlugin
             var uiReaderMatchResults = new UIReaderTriadResults();
             uiReaderMatchResults.OnUpdated += (state) => { if (SolverUtils.solverGame != null) { statTracker.OnMatchFinished(SolverUtils.solverGame, state); } };
 
+            var uiReaderDraft = new UIReaderTriadDraft();
+            uiReaderDraft.OnCardsChanged += (state) => SolverUtils.solverDraftPicks?.OnCardsChanged(state);
+
             uiReaderScheduler = new UIReaderScheduler(Service.gameGui);
             uiReaderScheduler.AddObservedAddon(uiReaderGame);
             uiReaderScheduler.AddObservedAddon(uiReaderPrep.uiReaderMatchRequest);
@@ -86,6 +89,7 @@ namespace TriadBuddyPlugin
             uiReaderScheduler.AddObservedAddon(uiReaderCardList);
             uiReaderScheduler.AddObservedAddon(uiReaderDeckEdit);
             uiReaderScheduler.AddObservedAddon(uiReaderMatchResults);
+            uiReaderScheduler.AddObservedAddon(uiReaderDraft);
 
             var memReaderTriadFunc = new UnsafeReaderTriadCards();
             GameCardDB.Get().memReader = memReaderTriadFunc;
@@ -95,6 +99,7 @@ namespace TriadBuddyPlugin
 
             // prep UI
             overlays = new PluginOverlays(uiReaderGame, uiReaderPrep);
+            overlays.uiReaderDraft = uiReaderDraft;
             statusWindow = new PluginWindowStatus(uiReaderGame, uiReaderPrep);
             windowSystem.AddWindow(statusWindow);
 

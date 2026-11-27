@@ -14,6 +14,7 @@ namespace TriadBuddyPlugin
 
         public readonly UIReaderTriadGame uiReaderGame;
         public readonly UIReaderTriadPrep uiReaderPrep;
+        public UIReaderTriadDraft? uiReaderDraft;
 
         // overlay: game board
         private bool hasGameOverlay;
@@ -65,6 +66,11 @@ namespace TriadBuddyPlugin
             if (hasDeckSelection)
             {
                 DrawDeckSelectionOverlay();
+            }
+
+            if (uiReaderDraft != null && uiReaderDraft.IsVisible && uiReaderDraft.cachedState != null && Service.pluginConfig.ShowDraftPickHints)
+            {
+                DrawDraftOverlay(uiReaderDraft.cachedState);
             }
         }
 
@@ -127,6 +133,48 @@ namespace TriadBuddyPlugin
 
                     drawList.AddRectFilled(hintPos, hintPos + hintRectSize, 0x80000000, 5.0f, ImDrawFlags.RoundCornersAll);
                     drawList.AddText(hintPos + hintTextOffset, hintColor, hintText);
+                }
+            }
+        }
+
+        private void DrawDraftOverlay(UIReaderTriadDraft.State state)
+        {
+            var solver = SolverUtils.solverDraftPicks;
+            if (solver == null)
+            {
+                return;
+            }
+
+            var drawList = ImGui.GetForegroundDrawList(ImGuiHelpers.MainViewport);
+            const int padding = 5;
+            var scores = solver.optionScores;
+            var bestOptions = solver.bestOptions;
+
+            for (int setIdx = 0; setIdx < UIReaderTriadDraft.NumSets; setIdx++)
+            {
+                for (int optIdx = 0; optIdx < UIReaderTriadDraft.NumOptions; optIdx++)
+                {
+                    var optPos = state.optionPos[setIdx][optIdx] + ImGuiHelpers.MainViewport.Pos;
+                    var optSize = state.optionSize[setIdx][optIdx];
+                    if (optSize.X <= 0 || optSize.Y <= 0)
+                    {
+                        continue;
+                    }
+
+                    float score = scores[setIdx][optIdx];
+                    bool isBest = bestOptions[setIdx] == optIdx;
+                    var hintText = (score < 0) ? "..." : score.ToString("P0");
+                    uint hintColor = (score < 0) ? 0xFFFFFFFF : isBest ? colorWin : 0xFFC0C0C0;
+
+                    if (isBest)
+                    {
+                        drawList.AddRect(optPos, optPos + optSize, colorWin, 5.0f, ImDrawFlags.RoundCornersAll, 4.0f * ImGuiHelpers.GlobalScale);
+                    }
+
+                    var hintTextSize = ImGui.CalcTextSize(hintText);
+                    var hintPos = new Vector2(optPos.X + (optSize.X - hintTextSize.X) / 2 - padding, optPos.Y + padding);
+                    drawList.AddRectFilled(hintPos, hintPos + hintTextSize + new Vector2(padding * 2, padding * 2), 0xC0000000, 5.0f, ImDrawFlags.RoundCornersAll);
+                    drawList.AddText(hintPos + new Vector2(padding, padding), hintColor, hintText);
                 }
             }
         }

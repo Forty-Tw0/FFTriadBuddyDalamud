@@ -1,5 +1,6 @@
 {
 	"CFG_CardListOverlays": { "message": "Show overlays in card collection" },
+	"CFG_DraftPickHints": { "message": "Show draft pick suggestions" },
 	"CFG_DeckEditHighlights": { "message": "Show highlights in deck edit" },
 	"CFG_GameToggleHints": { "message": "Show solver hints in game" },
 	"CFG_GameToggleHintsPvP": { "message": "Show solver hints in PvP matches" },

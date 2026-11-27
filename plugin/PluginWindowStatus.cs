@@ -53,6 +53,7 @@ namespace TriadBuddyPlugin
         private string? locConfigSolverHintsPvP;
         private string? locConfigDeckEditHighlights;
         private string? locConfigCardListOverlays;
+        private string? locConfigDraftPickHints;
         private string? locConfigOptimizerCPU;
         private string? locConfigOptimizerCPUHint;
         private string? locPvpDecksTitle;
@@ -116,6 +117,7 @@ namespace TriadBuddyPlugin
             locConfigSolverHintsPvP = Localization.Localize("CFG_GameToggleHintsPvP", "Show solver hints in PvP matches");
             locConfigDeckEditHighlights = Localization.Localize("CFG_DeckEditHighlights", "Show highlights in deck edit");
             locConfigCardListOverlays = Localization.Localize("CFG_CardListOverlays", "Show overlays in card collection");
+            locConfigDraftPickHints = Localization.Localize("CFG_DraftPickHints", "Show draft pick suggestions");
             locConfigOptimizerCPU = Localization.Localize("CFG_OptimizerParallelLoad", "CPU usage for Deck Optimizer");
             locConfigOptimizerCPUHint = Localization.Localize("CFG_OptimizerParallelLoadHint", "Controls number of logical processors used for calculations. Does not reduce load of individual CPUs!");
             locPvpDecksTitle = Localization.Localize("CFG_PvpDecksTitle", "PvP tournament decks");
@@ -168,12 +170,14 @@ namespace TriadBuddyPlugin
             var showSolverHintsInPvPCopy = Service.pluginConfig.ShowSolverHintsInPvP;
             var showDeckEditHighlightsCopy = Service.pluginConfig.ShowDeckEditHighlights;
             var showCardListOverlaysCopy = Service.pluginConfig.ShowCardListOverlays;
+            var showDraftPickHintsCopy = Service.pluginConfig.ShowDraftPickHints;
             var deckOptimizerCPUCopy = (int)(100 * Service.pluginConfig.DeckOptimizerCPU);
 
             hasChanges = ImGui.Checkbox(locConfigSolverHints, ref showSolverHintsInGameCopy) || hasChanges;
             hasChanges = ImGui.Checkbox(locConfigSolverHintsPvP, ref showSolverHintsInPvPCopy) || hasChanges;
             hasChanges = ImGui.Checkbox(locConfigDeckEditHighlights, ref showDeckEditHighlightsCopy) || hasChanges;
             hasChanges = ImGui.Checkbox(locConfigCardListOverlays, ref showCardListOverlaysCopy) || hasChanges;
+            hasChanges = ImGui.Checkbox(locConfigDraftPickHints, ref showDraftPickHintsCopy) || hasChanges;
 
             ImGui.Spacing();
             ImGui.Text(locConfigOptimizerCPU);
@@ -193,6 +197,7 @@ namespace TriadBuddyPlugin
                 Service.pluginConfig.ShowSolverHintsInPvP = showSolverHintsInPvPCopy;
                 Service.pluginConfig.ShowDeckEditHighlights = showDeckEditHighlightsCopy;
                 Service.pluginConfig.ShowCardListOverlays = showCardListOverlaysCopy;
+                Service.pluginConfig.ShowDraftPickHints = showDraftPickHintsCopy;
                 Service.pluginConfig.DeckOptimizerCPU = deckOptimizerCPUCopy * 0.01f;
                 Service.pluginConfig.Save();
             }
