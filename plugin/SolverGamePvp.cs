@@ -34,6 +34,8 @@ namespace TriadBuddyPlugin
 
         // card taken from blue hand by swap rule, null = unknown or no swap
         public TriadCard? swappedLostCard;
+        // card received from red by swap rule (red's own card, counts toward red's deck limits)
+        private TriadCard? swappedReceivedCard;
         public int swappedBlueSlotIdx = -1;
 
         private bool hasCheckedMatchStart;
@@ -52,6 +54,7 @@ namespace TriadBuddyPlugin
         private readonly TriadCard?[] lastBoard = new TriadCard?[9];
         private bool isRedPlayedValid = true;
         private readonly Dictionary<string, TriadDeck> cachedDraftDecks = new();
+        private readonly Dictionary<string, TriadDeck> cachedFilteredDecks = new();
 
         /// <summary>
         /// Game UI was closed (or failed to read): look for start of a new match in next updates.
@@ -236,16 +239,18 @@ namespace TriadBuddyPlugin
                 !screenOb.blueDeck.Contains(swappedLostCard) &&
                 !screenOb.board.Contains(swappedLostCard);
 
+            TriadDeckInstanceLimited? limitedDeckRed = null;
             var redDeckOb = GetDraftThreatDeck(screenOb, hiddenCardId, out var draftSlots);
             if (redDeckOb != null && draftSlots != null)
             {
-                deckRed = CreateDraftDeckInstance(redDeckOb, draftSlots);
+                limitedDeckRed = CreateDraftDeckInstance(redDeckOb, draftSlots);
             }
             else
             {
-                redDeckOb = GetThreatDeck(isLostCardHidden ? swappedLostCard : null);
-                deckRed = new TriadDeckInstanceScreen { deck = redDeckOb };
+                bool hasDeckRules = !screenOb.mods.Exists(x => x is TriadGameModifierDraft || x is TriadGameModifierRandom);
+                redDeckOb = GetFilteredThreatDeck(screenOb, hiddenCardId, isLostCardHidden ? swappedLostCard : null, hasDeckRules, out limitedDeckRed);
             }
+            deckRed = limitedDeckRed ?? new TriadDeckInstanceScreen { deck = redDeckOb };
             deckRed.UpdateAvailableCards(screenOb.redDeck!);
 
             int numKnown = redDeckOb.knownCards.Count;
@@ -267,6 +272,7 @@ namespace TriadBuddyPlugin
                 }
             }
             deckRed.numUnknownPlaced = Math.Max(0, maxUnknownToUse - poolBudget);
+            limitedDeckRed?.ApplyLimits();
 
             gameState.deckBlue = deckBlue;
             gameState.deckRed = deckRed;
@@ -311,6 +317,7 @@ namespace TriadBuddyPlugin
             {
                 hasCheckedMatchStart = false;
                 swappedLostCard = null;
+                swappedReceivedCard = null;
                 swappedBlueSlotIdx = -1;
                 ResetRedPlayed();
             }
@@ -335,6 +342,7 @@ namespace TriadBuddyPlugin
                 {
                     // new match, but blue already placed a card: too late for swap detection
                     swappedLostCard = null;
+                    swappedReceivedCard = null;
                     swappedBlueSlotIdx = -1;
                 }
 
@@ -345,6 +353,7 @@ namespace TriadBuddyPlugin
 
             hasCheckedMatchStart = true;
             swappedLostCard = null;
+            swappedReceivedCard = null;
             swappedBlueSlotIdx = -1;
 
             var handCards = screenOb.blueDeck.Select(x => x!).ToArray();
@@ -404,6 +413,7 @@ namespace TriadBuddyPlugin
             }
 
             swappedBlueSlotIdx = swapSlotIdx;
+            swappedReceivedCard = (swapSlotIdx >= 0) ? handCards[swapSlotIdx] : null;
             swappedLostCard = lostCard;
 
             Logger.WriteLine("PvP match start: swap blue[{0}]:{1}, lost:{2} (references:{3})",
@@ -568,9 +578,85 @@ namespace TriadBuddyPlugin
         }
 
         /// <summary>
+        /// Cards that red used or holds: visible on hand, played this match (if tracked), given to blue by swap
+        /// </summary>
+        private List<TriadCard> GetRedUsedCards(ScannerTriad.GameState screenOb, int hiddenCardId)
+        {
+            var result = screenOb.redDeck.Where(x => x != null && x.Id != hiddenCardId).Select(x => x!).ToList();
+            if (isRedPlayedValid)
+            {
+                result.AddRange(redPlayedCards);
+            }
+
+            if (swappedReceivedCard != null)
+            {
+                result.Add(swappedReceivedCard);
+            }
+
+            return result.Distinct().ToList();
+        }
+
+        /// <summary>
+        /// Generic PvP opponent, pool without cards red already used (no duplicates in deck).
+        /// With own decks (no draft/random rules), deck limits apply too: max one 5 star and two 4+ star cards.
+        /// Card taken from blue by swap doesn't count, it wasn't part of red's deck.
+        /// </summary>
+        private TriadDeck GetFilteredThreatDeck(ScannerTriad.GameState screenOb, int hiddenCardId, TriadCard? knownCard, bool hasDeckRules, out TriadDeckInstanceLimited? limitedDeck)
+        {
+            limitedDeck = null;
+
+            var usedCards = GetRedUsedCards(screenOb, hiddenCardId);
+            var limitCards = usedCards.Where(x => x != swappedLostCard).ToList();
+            int slots5 = hasDeckRules ? Math.Max(0, 1 - limitCards.Count(x => x.Rarity == ETriadCardRarity.Legendary)) : HandSize;
+            int slots4 = hasDeckRules ? Math.Max(0, 2 - limitCards.Count(x => x.Rarity >= ETriadCardRarity.Epic)) : HandSize;
+            slots5 = Math.Min(slots5, slots4);
+
+            if (usedCards.Count == 0)
+            {
+                // nothing known yet, limits are already part of generic pool
+                return GetThreatDeck(knownCard);
+            }
+
+            var key = $"{knownCard?.Id ?? 0}|{slots5}|{slots4}|{string.Join(",", usedCards.Select(x => x.Id).OrderBy(x => x))}";
+            if (!cachedFilteredDecks.TryGetValue(key, out var deckOb))
+            {
+                if (cachedFilteredDecks.Count > 200)
+                {
+                    cachedFilteredDecks.Clear();
+                }
+
+                // drop used cards and rarities that are not allowed anymore, so pool slots go to cards red can still have
+                var candidates = TriadCardDB.Get().cards.Where(x => x != null && !usedCards.Contains(x) &&
+                    (slots5 > 0 || x.Rarity != ETriadCardRarity.Legendary) &&
+                    (slots4 > 0 || x.Rarity < ETriadCardRarity.Epic));
+
+                deckOb = BuildThreatDeck(candidates, knownCard);
+                cachedFilteredDecks[key] = deckOb;
+            }
+
+            if (hasDeckRules)
+            {
+                // group 0: 5 star pool cards, group 1: 4+ star pool cards
+                var groupMasks = new int[2];
+                int firstPoolIdx = HandSize + deckOb.knownCards.Count;
+                for (int idx = 0; idx < deckOb.unknownCardPool.Count; idx++)
+                {
+                    var rarity = deckOb.unknownCardPool[idx].Rarity;
+                    int cardMask = 1 << (firstPoolIdx + idx);
+                    groupMasks[0] |= (rarity == ETriadCardRarity.Legendary) ? cardMask : 0;
+                    groupMasks[1] |= (rarity >= ETriadCardRarity.Epic) ? cardMask : 0;
+                }
+
+                limitedDeck = new TriadDeckInstanceLimited(groupMasks, new[] { slots5, slots4 }) { deck = deckOb };
+            }
+
+            return deckOb;
+        }
+
+        /// <summary>
         /// Red deck instance limiting pool cards to star slots left (pool card bits start after hand, no known cards in draft deck)
         /// </summary>
-        private static TriadDeckInstanceDraft CreateDraftDeckInstance(TriadDeck deckOb, List<ETriadCardRarity> remainingSlots)
+        private static TriadDeckInstanceLimited CreateDraftDeckInstance(TriadDeck deckOb, List<ETriadCardRarity> remainingSlots)
         {
             int numRarities = (int)ETriadCardRarity.Legendary + 1;
             var rarityPoolMasks = new int[numRarities];
@@ -587,7 +673,7 @@ namespace TriadBuddyPlugin
                 raritySlots[(int)rarity]++;
             }
 
-            return new TriadDeckInstanceDraft(rarityPoolMasks, raritySlots) { deck = deckOb };
+            return new TriadDeckInstanceLimited(rarityPoolMasks, raritySlots) { deck = deckOb };
         }
 
         /// <summary>
