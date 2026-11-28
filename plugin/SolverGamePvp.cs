@@ -52,13 +52,20 @@ namespace TriadBuddyPlugin
         private List<ETriadCardRarity>? draftPattern;
         private readonly List<TriadCard> redPlayedCards = new();
         private readonly TriadCard?[] lastBoard = new TriadCard?[9];
-        private bool isRedPlayedValid = true;
+        private readonly TriadCard?[] lastBlueHand = new TriadCard?[HandSize];
+        private bool hasPlayedHistory;
+        private readonly List<TriadCard> bluePlayedCards = new();
+        private bool isBluePlayedKnown;
+        // sudden death restart: both hands are a mix of both decks, deck limits don't apply
+        private bool isMixedHands;
+        private bool isRedPlayedValid;
         private readonly Dictionary<string, TriadDeck> cachedDraftDecks = new();
         private readonly Dictionary<string, TriadDeck> cachedFilteredDecks = new();
 
         /// <summary>
         /// Game UI was closed (or failed to read): look for start of a new match in next updates.
-        /// Swap data is kept, UI reader can report transient errors mid match too.
+        /// Swap data and played cards are kept, UI reader can report transient errors mid match too.
+        /// New match is detected by board cells getting emptied, see UpdateRedPlayed.
         /// </summary>
         public void OnGameClosed()
         {
@@ -66,47 +73,135 @@ namespace TriadBuddyPlugin
             lastNumOnBoard = 0;
             hasPlayerSide = false;
             isPlayerRed = false;
-            ResetRedPlayed();
         }
 
         private void ResetRedPlayed()
         {
             redPlayedCards.Clear();
+            bluePlayedCards.Clear();
             Array.Clear(lastBoard);
-            isRedPlayedValid = true;
+            Array.Clear(lastBlueHand);
+            hasPlayedHistory = false;
+            isRedPlayedValid = false;
         }
 
         /// <summary>
-        /// Remember cards placed by red: new card on board owned by red (owner can change only for cards already on board).
-        /// More than one new card in single update = missed updates (plugin loaded mid match?), can't tell who placed what.
+        /// Track cards placed by red. Board colors can't be used for that (cards get flipped), instead track blue:
+        /// red's cards = cards on board minus cards placed by blue.
+        ///
+        /// Blue placed cards are collected from blue hand slots getting emptied. Without history (plugin loaded mid match)
+        /// they are found from number of empty hand slots, or by matching blue hand with player's decks.
+        /// Card in flight (hand slot already empty, not on board yet) is simply not found on board, no harm done.
         /// </summary>
         private void UpdateRedPlayed(ScannerTriad.GameState screenOb)
         {
-            int numNew = 0;
-            TriadCard? newRedCard = null;
+            // card removed or replaced on board = new match (or sudden death restart), start over
             for (int idx = 0; idx < lastBoard.Length; idx++)
             {
-                var cardOb = screenOb.board[idx];
-                if (cardOb != null && lastBoard[idx] == null)
+                if (lastBoard[idx] != null && screenOb.board[idx] != lastBoard[idx])
                 {
-                    numNew++;
-                    if (screenOb.boardOwner[idx] == ETriadCardOwner.Red)
+                    ResetRedPlayed();
+                    break;
+                }
+            }
+
+            var boardCards = screenOb.board.Where(x => x != null).Select(x => x!).ToList();
+            if (!hasPlayedHistory)
+            {
+                var inferred = InferBluePlayed(screenOb, boardCards);
+                isBluePlayedKnown = inferred != null;
+                bluePlayedCards.Clear();
+                if (inferred != null)
+                {
+                    bluePlayedCards.AddRange(inferred);
+                }
+            }
+            else
+            {
+                for (int idx = 0; idx < HandSize; idx++)
+                {
+                    if (lastBlueHand[idx] != null && screenOb.blueDeck[idx] == null)
                     {
-                        newRedCard = cardOb;
+                        bluePlayedCards.Add(lastBlueHand[idx]!);
                     }
                 }
-
-                lastBoard[idx] = cardOb;
             }
 
-            if (numNew > 1)
+            Array.Copy(screenOb.board, lastBoard, lastBoard.Length);
+            Array.Copy(screenOb.blueDeck, lastBlueHand, HandSize);
+            hasPlayedHistory = true;
+
+            redPlayedCards.Clear();
+            isRedPlayedValid = isBluePlayedKnown;
+            if (isBluePlayedKnown)
             {
-                isRedPlayedValid = false;
+                redPlayedCards.AddRange(boardCards);
+                foreach (var cardOb in bluePlayedCards)
+                {
+                    redPlayedCards.Remove(cardOb);
+                }
+
+                int numRedPlaced = screenOb.redDeck.Count(x => x == null);
+                if (redPlayedCards.Count > numRedPlaced)
+                {
+                    Logger.WriteLine("PvP: red cards on board don't add up (found:{0}, placed:{1})", redPlayedCards.Count, numRedPlaced);
+                    isRedPlayedValid = false;
+                }
             }
-            else if (newRedCard != null)
+        }
+
+        private List<TriadCard>? InferBluePlayed(ScannerTriad.GameState screenOb, List<TriadCard> boardCards)
+        {
+            int numBluePlaced = screenOb.blueDeck.Count(x => x == null);
+            int numRedPlaced = screenOb.redDeck.Count(x => x == null);
+            if (numBluePlaced == 0)
             {
-                redPlayedCards.Add(newRedCard);
+                return new List<TriadCard>();
             }
+
+            if (numRedPlaced == 0 && numBluePlaced == boardCards.Count)
+            {
+                return new List<TriadCard>(boardCards);
+            }
+
+            // blue placed cards = player's deck minus cards still on hand, all matching decks need to agree
+            var handCards = screenOb.blueDeck.Where(x => x != null).Select(x => x!).ToList();
+            var referenceDecks = new List<TriadCard?[]>();
+            if (learnedDeck != null)
+            {
+                referenceDecks.Add(learnedDeck);
+            }
+
+            var profileDecks = getProfileDecks?.Invoke();
+            if (profileDecks != null)
+            {
+                referenceDecks.AddRange(profileDecks);
+            }
+
+            List<TriadCard>? result = null;
+            foreach (var deck in referenceDecks)
+            {
+                var bluePlaced = deck.Where(x => x != null).Select(x => x!).ToList();
+                if (bluePlaced.Count != HandSize || !handCards.All(x => bluePlaced.Remove(x)) || bluePlaced.Count != numBluePlaced)
+                {
+                    continue;
+                }
+
+                if (result != null && !result.OrderBy(x => x.Id).SequenceEqual(bluePlaced.OrderBy(x => x.Id)))
+                {
+                    Logger.WriteLine("PvP: can't tell blue cards on board, decks don't agree");
+                    return null;
+                }
+
+                result = bluePlaced;
+            }
+
+            if (result == null)
+            {
+                Logger.WriteLine("PvP: can't tell blue cards on board, no matching deck");
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -247,7 +342,7 @@ namespace TriadBuddyPlugin
             }
             else
             {
-                bool hasDeckRules = !screenOb.mods.Exists(x => x is TriadGameModifierDraft || x is TriadGameModifierRandom);
+                bool hasDeckRules = !isMixedHands && !screenOb.mods.Exists(x => x is TriadGameModifierDraft || x is TriadGameModifierRandom);
                 redDeckOb = GetFilteredThreatDeck(screenOb, hiddenCardId, isLostCardHidden ? swappedLostCard : null, hasDeckRules, out limitedDeckRed);
             }
             deckRed = limitedDeckRed ?? new TriadDeckInstanceScreen { deck = redDeckOb };
@@ -319,12 +414,14 @@ namespace TriadBuddyPlugin
                 swappedLostCard = null;
                 swappedReceivedCard = null;
                 swappedBlueSlotIdx = -1;
+                isMixedHands = false;
                 ResetRedPlayed();
             }
             else if (numOnBoard <= 1 && lastNumOnBoard > 1)
             {
-                // sudden death restart: hands are a mix of both decks, star slots can't be tracked anymore
+                // sudden death restart: hands are a mix of both decks, star slots and deck limits can't be tracked anymore
                 draftPattern = null;
+                isMixedHands = true;
                 ResetRedPlayed();
             }
             lastNumOnBoard = numOnBoard;
@@ -352,6 +449,7 @@ namespace TriadBuddyPlugin
             }
 
             hasCheckedMatchStart = true;
+            isMixedHands = false;
             swappedLostCard = null;
             swappedReceivedCard = null;
             swappedBlueSlotIdx = -1;
