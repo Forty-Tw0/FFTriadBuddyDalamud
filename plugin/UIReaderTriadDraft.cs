@@ -1,6 +1,8 @@
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using MgAl2O4.Utils;
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 namespace TriadBuddyPlugin
@@ -12,6 +14,7 @@ namespace TriadBuddyPlugin
     ///   [0] uint (2?), [1] string "Draft"
     ///   15 cards, 5 values each starting at [3]: card image texture id (87000 + card id), stars, type, packed sides, not set
     ///   [77] string "Time Remaining: ..."
+    /// Text node #3: tournament rules, e.g. "Draft/Plus" + line break + "Same"
     ///
     /// Card sets: set 1 & 2 offer 3 pairs (cards 0-5, 6-11), set 3 offers 3 single cards (12-14).
     /// Each option has a NineGrid frame node: set 1 = 14,15,16, set 2 = 28,29,30, set 3 = 42,43,44
@@ -26,6 +29,7 @@ namespace TriadBuddyPlugin
         private const int NumCards = 15;
         private const int CardTextureBase = 87000;
 
+        private const uint RulesTextNodeId = 3;
         private static readonly uint[] optionFrameNodeIds = { 14, 15, 16, 28, 29, 30, 42, 43, 44 };
 
         public class State
@@ -34,10 +38,11 @@ namespace TriadBuddyPlugin
             public int[][][] cardIds = new int[NumSets][][];
             public Vector2[][] optionPos = new Vector2[NumSets][];
             public Vector2[][] optionSize = new Vector2[NumSets][];
+            public List<string> rules = new();
 
             public bool IsSameCards(State? other)
             {
-                if (other == null)
+                if (other == null || !rules.SequenceEqual(other.rules))
                 {
                     return false;
                 }
@@ -136,6 +141,8 @@ namespace TriadBuddyPlugin
             }
 
             var state = new State();
+            state.rules = ParseRules(GUINodeUtils.GetNodeText(baseNode->GetNodeById(RulesTextNodeId)));
+
             for (int setIdx = 0; setIdx < NumSets; setIdx++)
             {
                 state.cardIds[setIdx] = new int[NumOptions][];
@@ -154,6 +161,21 @@ namespace TriadBuddyPlugin
             }
 
             return state;
+        }
+
+        private static List<string> ParseRules(string? text)
+        {
+            // rules are separated by '/' and line breaks (SeString payload => control chars)
+            if (string.IsNullOrEmpty(text))
+            {
+                return new List<string>();
+            }
+
+            var normalized = new string(text.Select(x => char.IsControl(x) ? '/' : x).ToArray());
+            return normalized.Split('/')
+                .Select(x => x.Trim())
+                .Where(x => x.Length > 0)
+                .ToList();
         }
     }
 }

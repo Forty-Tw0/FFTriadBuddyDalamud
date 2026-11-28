@@ -15,7 +15,7 @@ namespace TriadBuddyPlugin
     /// Every option in a set has the same star pattern, so all drafted decks share one rarity composition
     /// (e.g. 1+2+3+4+5 stars). Opponent is modeled by decks with the same composition, cards picked randomly
     /// from the strongest cards of each rarity. Same opponent decks are used for every combination to keep
-    /// comparison fair. Tournament rules are not known on draft screen, decks are compared without extra rules.
+    /// comparison fair. Open tournament rules change, they are read from draft screen and used in simulations.
     /// </summary>
     public class SolverDraftPicks
     {
@@ -87,11 +87,34 @@ namespace TriadBuddyPlugin
                 return;
             }
 
+            var rules = ParseRules(state.rules);
+
             IsRunning = true;
-            Task.Run(() => SolveAll(myPassId, options));
+            Task.Run(() => SolveAll(myPassId, options, rules));
         }
 
-        private void SolveAll(int myPassId, TriadCard[][][] options)
+        private static List<TriadGameModifier> ParseRules(List<string> ruleNames)
+        {
+            var parseCtx = new GameUIParser();
+            var rules = new List<TriadGameModifier>();
+            foreach (var name in ruleNames)
+            {
+                var ruleOb = parseCtx.ParseModifier(name, false);
+                if (ruleOb == null)
+                {
+                    Logger.WriteLine("Draft: unknown rule '{0}', ignoring", name);
+                }
+                else if (!(ruleOb is TriadGameModifierNone) && !rules.Contains(ruleOb))
+                {
+                    rules.Add(ruleOb);
+                }
+            }
+
+            Logger.WriteLine("Draft: rules [{0}]", string.Join(", ", rules.Select(x => x.GetCodeName())));
+            return rules;
+        }
+
+        private void SolveAll(int myPassId, TriadCard[][][] options, List<TriadGameModifier> rules)
         {
             try
             {
@@ -111,7 +134,7 @@ namespace TriadBuddyPlugin
                     cards.AddRange(options[1][(comboIdx / 3) % 3]);
                     cards.AddRange(options[2][comboIdx / 9]);
 
-                    deckScores[comboIdx] = GetWinChance(new TriadDeck(cards), opponentDecks);
+                    deckScores[comboIdx] = GetWinChance(new TriadDeck(cards), opponentDecks, rules);
                 });
 
                 if (myPassId != passId)
@@ -221,10 +244,10 @@ namespace TriadBuddyPlugin
             return decks;
         }
 
-        private static float GetWinChance(TriadDeck deck, List<TriadDeck> opponentDecks)
+        private static float GetWinChance(TriadDeck deck, List<TriadDeck> opponentDecks, List<TriadGameModifier> rules)
         {
             var solver = new TriadGameSolver();
-            solver.InitializeSimulation(Array.Empty<TriadGameModifier>());
+            solver.InitializeSimulation(rules);
             var agent = new TriadGameAgentRandom(solver, 0);
 
             // same scoring as deck optimizer: win = 2, draw = 1, half of games started by each side
