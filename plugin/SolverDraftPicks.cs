@@ -248,6 +248,9 @@ namespace TriadBuddyPlugin
         {
             var solver = new TriadGameSolver();
             solver.InitializeSimulation(rules);
+            // same as PvP hints: special rules apply only to match start, keep just features
+            // (draft's IgnoreOwnedCheck would stop every game after first blue move => 0%)
+            solver.simulation.specialRules = ETriadGameSpecialMod.None;
             var agent = new TriadGameAgentRandom(solver, 0);
 
             // same scoring as deck optimizer: win = 2, draw = 1, half of games started by each side
