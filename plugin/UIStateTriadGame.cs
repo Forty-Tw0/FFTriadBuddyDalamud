@@ -56,7 +56,8 @@ namespace TriadBuddyPlugin
         public UIStateTriadCard[] blueDeck = new UIStateTriadCard[5];
         public UIStateTriadCard[] redDeck = new UIStateTriadCard[5];
         public UIStateTriadCard[] board = new UIStateTriadCard[9];
-        public bool isPvP;
+        public bool isPvP;          // PvP button visible: definitely PvP match
+        public bool isPvPDuty;      // PvP duty (Battlehall), but npcs can be there too: PvP only when red player is not a known npc
         public byte move;
 
         public bool Equals(UIStateTriadGame? other)

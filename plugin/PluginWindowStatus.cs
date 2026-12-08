@@ -282,7 +282,7 @@ namespace TriadBuddyPlugin
             ImGui.Text(locStatus);
             ImGui.SameLine();
 
-            bool isPvPMatch = (uiReaderGame.status == UIReaderTriadGame.Status.PvPMatch) || (SolverUtils.solverGame.status == SolverGame.Status.FailedToParseNpc);
+            bool isPvPMatch = (uiReaderGame.status == UIReaderTriadGame.Status.PvPMatch) || SolverUtils.solverGame.isPvPMatch || (SolverUtils.solverGame.status == SolverGame.Status.FailedToParseNpc);
             bool canSolvePvP = isPvPMatch && SolverUtils.solverGame.isPvPMatch && Service.pluginConfig.ShowSolverHintsInPvP;
             var statusDesc =
                 isPvPMatch ? locStatusPvPMatch :

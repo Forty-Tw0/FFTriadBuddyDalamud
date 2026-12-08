@@ -109,6 +109,7 @@ namespace TriadBuddyPlugin
             newState.redPlayerDesc = GetUIDescriptionRedPlayer(nodeArrL0);
             newState.rules = GetUIDescriptionRules(nodeArrL0);
             newState.isPvP = GetUIStatePvP(nodeArrL0);
+            newState.isPvPDuty = GameContentUtils.IsPvPDuty();
 
             if (status == Status.NoErrors)
             {
@@ -253,15 +254,20 @@ namespace TriadBuddyPlugin
 
         private unsafe bool GetUIStatePvP(AtkResNode*[]? level0)
         {
-            // verify, is that for both pvp and tournament games?
+            // PvP button node is not visible in every PvP match type (e.g. biweekly tournaments in Battlehall),
+            // see UIStateTriadGame.isPvPDuty for fallback
             var nodePvPButton = GUINodeUtils.PickNode(level0, 11, 12);
-            if (nodePvPButton != null && nodePvPButton->IsVisible())
+            bool hasPvPButton = nodePvPButton != null && nodePvPButton->IsVisible();
+            if (hasPvPButton != lastHasPvPButton)
             {
-                return true;
+                lastHasPvPButton = hasPvPButton;
+                Logger.WriteLine("PvP detection: button:{0}", hasPvPButton);
             }
 
-            return false;
+            return hasPvPButton;
         }
+
+        private bool lastHasPvPButton;
 
         private unsafe (string, bool) GetCardTextureData(AddonTripleTriadCard addonCard)
         {

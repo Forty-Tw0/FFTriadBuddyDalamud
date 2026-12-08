@@ -26,6 +26,7 @@ namespace TriadBuddyPlugin
         private SolverGamePvp pvpSolver = new();
         public SolverGamePvp DebugPvpSolver => pvpSolver;
         public bool isPvPMatch;
+        private bool? lastDutyPvPResult;
         public bool isPlayerRed;            // PvP: player's hand is on red side of game UI (solver state is mirrored)
 
         public TriadNpc? lastGameNpc;
@@ -92,6 +93,16 @@ namespace TriadBuddyPlugin
             {
                 var parseCtx = new GameUIParser();
                 isPvPMatch = stateOb.isPvP;
+                if (!isPvPMatch && stateOb.isPvPDuty)
+                {
+                    // Battlehall has npcs too: check npc names first, fall back to PvP when red player is not a known npc
+                    isPvPMatch = stateOb.ToTriadNpc(new GameUIParser()) == null;
+                    if (isPvPMatch != lastDutyPvPResult)
+                    {
+                        lastDutyPvPResult = isPvPMatch;
+                        Logger.WriteLine("PvP detection: duty fallback, red:'{0}' => pvp:{1}", string.Join(", ", stateOb.redPlayerDesc), isPvPMatch);
+                    }
+                }
                 isPlayerRed = isPvPMatch && pvpSolver.UpdatePlayerSide(stateOb);
                 screenOb = stateOb.ToTriadScreenState(parseCtx, isPlayerRed);
 
